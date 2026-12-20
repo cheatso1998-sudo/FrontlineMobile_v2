@@ -1,4 +1,4 @@
-name: FRONTLINE 3D - GODOT APK
+name: FRONTLINE MOBILE 2.1 - 3D APK
 
 on:
   push:
@@ -12,63 +12,102 @@ permissions:
 jobs:
   android:
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 40
+
+    env:
+      GODOT_VERSION: "4.4.1"
+      GODOT_SILENCE_ROOT_WARNING: "1"
 
     steps:
-      - name: Install Java
+      - name: Install Java 17
         uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: "17"
 
+      - name: Prepare Android SDK
+        shell: bash
+        run: |
+          set -e
+
+          mkdir -p game
+          mkdir -p output
+          mkdir -p "$HOME/.android"
+          mkdir -p "$HOME/.config/godot"
+
+          MANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+
+          "$MANAGER" \
+            "platform-tools" \
+            "platforms;android-35" \
+            "build-tools;35.0.0"
+
+          echo "Android SDK:"
+          echo "$ANDROID_HOME"
+
+          echo "Java:"
+          java -version
+
+          echo "Installed build tools:"
+          ls -lah "$ANDROID_HOME/build-tools"
+
+          "$ANDROID_HOME/platform-tools/adb" start-server
+
       - name: Download Godot Engine
         shell: bash
         run: |
           set -e
-          mkdir -p game
-          VERSION="4.4.1"
-          BASE="https://github.com/godotengine/godot-builds/releases/download/${VERSION}-stable"
 
-          wget -q "$BASE/Godot_v${VERSION}-stable_linux.x86_64.zip" -O engine.zip
+          VER="${GODOT_VERSION}-stable"
+          BASE="https://github.com/godotengine/godot-builds/releases/download/${VER}"
+
+          curl -fL --retry 3 \
+            "$BASE/Godot_v${VER}_linux.x86_64.zip" \
+            -o engine.zip
+
           unzip -q engine.zip
-          mv Godot_v${VERSION}-stable_linux.x86_64 godot
+
+          mv "Godot_v${VER}_linux.x86_64" godot
+
           chmod +x godot
-
-          wget -q "$BASE/Godot_v${VERSION}-stable_export_templates.tpz" -O templates.zip
-
-          DIR="$HOME/.local/share/godot/export_templates/${VERSION}.stable"
-          mkdir -p "$DIR"
-
-          unzip -q templates.zip "templates/android_debug.apk" -d temp
-          cp temp/templates/android_debug.apk "$DIR/"
 
           ./godot --version
 
-      - name: Android configuration
+          curl -fL --retry 3 \
+            "$BASE/Godot_v${VER}_export_templates.tpz" \
+            -o templates.zip
+
+          DIR="$HOME/.local/share/godot/export_templates/${GODOT_VERSION}.stable"
+
+          mkdir -p "$DIR"
+
+          unzip -q templates.zip "templates/android*" -d temp
+
+          cp -r temp/templates/android* "$DIR/"
+
+          echo "Godot Android templates:"
+          ls -lah "$DIR"
+
+          test -s "$DIR/android_debug.apk"
+          test -s "$DIR/android_release.apk"
+
+      - name: Configure Android export
         shell: bash
         run: |
           set -e
 
-          SDK="$ANDROID_HOME"
-          MANAGER="$SDK/cmdline-tools/latest/bin/sdkmanager"
-
-          if [ ! -d "$SDK/build-tools/35.0.0" ] || \
-             [ ! -d "$SDK/platforms/android-35" ]; then
-            "$MANAGER" "build-tools;35.0.0" "platforms;android-35"
-          fi
-
-          mkdir -p "$HOME/.config/godot"
-          mkdir -p "$HOME/.android"
+          KEY="$HOME/.android/frontline-debug.keystore"
 
           keytool -genkeypair \
-            -keystore "$HOME/.android/debug.keystore" \
+            -keystore "$KEY" \
+            -storetype JKS \
             -storepass android \
-            -alias androiddebugkey \
             -keypass android \
+            -alias androiddebugkey \
             -keyalg RSA \
             -keysize 2048 \
             -validity 10000 \
-            -dname "CN=Android Debug,O=Android,C=US"
+            -dname "CN=Frontline Debug,O=Frontline,C=US"
 
           cat > "$HOME/.config/godot/editor_settings-4.4.tres" <<EOF
           [gd_resource type="EditorSettings" format=3]
@@ -76,19 +115,25 @@ jobs:
           [resource]
           export/android/android_sdk_path = "$ANDROID_HOME"
           export/android/java_sdk_path = "$JAVA_HOME"
-          export/android/debug_keystore = "$HOME/.android/debug.keystore"
+          export/android/debug_keystore = "$KEY"
           export/android/debug_keystore_user = "androiddebugkey"
           export/android/debug_keystore_pass = "android"
           EOF
 
+          echo "Android export configuration created"
+
+          test -s "$KEY"
+
       - name: Create Godot project
         shell: bash
         run: |
+          set -e
+
           cat > game/project.godot <<'EOF'
           config_version=5
 
           [application]
-          config/name="FRONTLINE BLACK STORM"
+          config/name="FRONTLINE MOBILE"
           run/main_scene="res://main.tscn"
           config/features=PackedStringArray("4.4", "GL Compatibility")
 
@@ -102,15 +147,15 @@ jobs:
           [rendering]
           renderer/rendering_method="gl_compatibility"
           renderer/rendering_method.mobile="gl_compatibility"
-          textures/default_filters/use_nearest_mipmap_filter=false
           anti_aliasing/quality/msaa_3d=0
-
-          [input_devices]
-          pointing/emulate_mouse_from_touch=false
-          pointing/emulate_touch_from_mouse=true
+          lights_and_shadows/directional_shadow/size=1024
 
           [physics]
           common/physics_ticks_per_second=60
+
+          [input_devices]
+          pointing/emulate_mouse_from_touch=true
+          pointing/emulate_touch_from_mouse=false
           EOF
 
           cat > game/main.tscn <<'EOF'
@@ -133,7 +178,12 @@ jobs:
           export_filter="all_resources"
           include_filter=""
           exclude_filter=""
-          export_path="../FrontlineBlackStorm.apk"
+          export_path="../output/FrontlineMobile.apk"
+          patches=PackedStringArray()
+          encryption_include_filters=""
+          encryption_exclude_filters=""
+          encrypt_pck=false
+          encrypt_directory=false
           script_export_mode=2
 
           [preset.0.options]
@@ -141,918 +191,1002 @@ jobs:
           custom_template/debug=""
           custom_template/release=""
           gradle_build/use_gradle_build=false
+          gradle_build/export_format=0
           architectures/armeabi-v7a=true
           architectures/arm64-v8a=true
           architectures/x86=false
           architectures/x86_64=false
-          version/code=20
-          version/name="2.0"
+          version/code=21
+          version/name="2.1"
           package/unique_name="game.frontline.blackstorm"
-          package/name="FRONTLINE"
+          package/name="FRONTLINE MOBILE"
           package/signed=true
+          package/app_category=2
+          package/retain_data_on_uninstall=false
           screen/immersive_mode=true
           screen/support_small=true
           screen/support_normal=true
           screen/support_large=true
           screen/support_xlarge=true
-          keystore/debug="$HOME/.android/debug.keystore"
+          keystore/debug="$HOME/.android/frontline-debug.keystore"
           keystore/debug_user="androiddebugkey"
           keystore/debug_password="android"
           permissions/internet=false
           EOF
 
-      - name: Build 3D game
+      - name: Create FRONTLINE 3D game
         shell: bash
         run: |
           cat > game/main.gd <<'EOF'
           extends Node3D
 
+          const SAND = Color("c3a47b")
+          const WALL = Color("d3c2a6")
+          const METAL = Color("343d46")
+          const BLACK = Color("151b20")
+          const WOOD = Color("85542e")
+          const BLUE = Color("355d77")
+          const RED = Color("a04637")
+          const GOLD = Color("ffab32")
+
           var player: CharacterBody3D
-          var camera: Camera3D
-          var weapon: Node3D
-          var player_shape: CollisionShape3D
+          var cam: Camera3D
+          var gun: Node3D
           var sun: DirectionalLight3D
+          var collider: CollisionShape3D
+          var muzzle: MeshInstance3D
 
           var canvas: CanvasLayer
-          var hud: Control
           var menu: ColorRect
+          var hud: Control
+          var title: Label
+          var quality_button: Button
+          var sensitivity_button: Button
 
-          var active = false
-          var ended = false
-          var settings_open = false
+          var active=false
+          var quality=1
+          var sensitivity=0.004
 
-          var hp = 100
-          var ammo = 30
-          var reserve = 120
-          var kills = 0
-          var deaths = 0
+          var hp=100
+          var ammo=30
+          var reserve=120
+          var kills=0
+          var deaths=0
 
-          var yaw = 0.0
-          var pitch = 0.0
-          var sensitivity = 0.004
-          var move_input = Vector2.ZERO
-          var move_origin = Vector2.ZERO
+          var yaw=0.0
+          var pitch=0.0
+          var recoil=0.0
+          var elapsed=0.0
 
-          var movement_id = -1
-          var look_id = -1
-          var fire_id = -1
-          var aim_id = -1
-          var crouch_id = -1
+          var cooldown=0.0
+          var reload_time=0.0
+          var protection=0.0
+          var flash=0.0
+          var muzzle_time=0.0
+          var damage_flash=0.0
+          var hitmarker=0.0
 
-          var reloading = 0.0
-          var cooldown = 0.0
-          var recoil = 0.0
-          var muzzle_time = 0.0
-          var damage_time = 0.0
-          var hit_time = 0.0
-          var flash_time = 0.0
-          var invincible = 0.0
-          var elapsed = 0.0
+          var move_id=-1
+          var look_id=-1
+          var fire_id=-1
+          var aim_id=-1
+          var crouch_id=-1
 
-          var grenade_count = [2,2,2]
-          var grenade_cooldown = 0.0
+          var movement=Vector2.ZERO
+          var joystick=Vector2.ZERO
 
-          var bots = []
-          var grenades = []
-          var smoke_clouds = []
-          var effects = []
-          var materials = {}
+          var grenade_count=[2,2,2]
+          var grenade_wait=0.0
 
-          var spawn_pos = Vector3(0,0.1,16)
-          var muzzle: MeshInstance3D
-          var menu_title: Label
+          var enemies=[]
+          var grenades=[]
+          var clouds=[]
+          var effects=[]
+          var materials={}
 
-          var quality = 1
-          var material_counter = 0
-
-          const SAND = Color("c6a577")
-          const WALL = Color("cdbb96")
-          const STEEL = Color("343f49")
-          const WOOD = Color("865630")
-          const BLUE = Color("315b72")
-          const RED = Color("983d32")
-          const DARK = Color("151d24")
-          const GOLD = Color("ffab35")
+          var spawn=Vector3(0,0.1,17)
 
           func _ready():
               randomize()
-              Engine.max_fps = 60
-              make_environment()
-              make_map()
-              make_player()
-              make_bots()
-              make_ui()
-              show_menu()
+              Engine.max_fps=60
+              create_environment()
+              create_map()
+              create_player()
+              create_enemies()
+              create_interface()
+              open_menu()
 
-          func get_material(col):
-              var key = str(col)
+          func material(col):
+              var key=str(col)
+
               if materials.has(key):
                   return materials[key]
 
-              var mat = StandardMaterial3D.new()
-              mat.albedo_color = col
-              mat.roughness = 0.82
+              var m=StandardMaterial3D.new()
+              m.albedo_color=col
+              m.roughness=0.88
 
-              if col == STEEL:
-                  mat.metallic = 0.65
-                  mat.roughness = 0.35
+              if col==METAL:
+                  m.metallic=0.65
+                  m.roughness=0.32
 
-              materials[key] = mat
-              return mat
+              materials[key]=m
+              return m
 
-          func box(parent, pos, size, col, collision=false):
-              var mesh = MeshInstance3D.new()
-              var geometry = BoxMesh.new()
-              geometry.size = size
-              mesh.mesh = geometry
-              mesh.material_override = get_material(col)
-              parent.add_child(mesh)
-              mesh.position = pos
+          func box(parent,pos,size,col,solid=false):
+              var obj=MeshInstance3D.new()
+              var mesh=BoxMesh.new()
 
-              if collision:
-                  var body = StaticBody3D.new()
-                  var shape = CollisionShape3D.new()
-                  var bounds = BoxShape3D.new()
-                  bounds.size = size
-                  shape.shape = bounds
+              mesh.size=size
+              obj.mesh=mesh
+              obj.material_override=material(col)
+
+              parent.add_child(obj)
+              obj.position=pos
+
+              if solid:
+                  var body=StaticBody3D.new()
+                  var shape=CollisionShape3D.new()
+                  var bounds=BoxShape3D.new()
+
+                  bounds.size=size
+                  shape.shape=bounds
                   body.add_child(shape)
-                  mesh.add_child(body)
+                  obj.add_child(body)
 
-              return mesh
+              return obj
 
-          func sphere(parent, pos, radius, col):
-              var mesh = MeshInstance3D.new()
-              var geometry = SphereMesh.new()
-              geometry.radius = radius
-              geometry.height = radius*2.0
-              geometry.radial_segments = 12
-              geometry.rings = 6
-              mesh.mesh = geometry
-              mesh.material_override = get_material(col)
-              parent.add_child(mesh)
-              mesh.position = pos
-              return mesh
+          func ball(parent,pos,radius,col):
+              var obj=MeshInstance3D.new()
+              var mesh=SphereMesh.new()
 
-          func make_environment():
-              var world = WorldEnvironment.new()
-              var env = Environment.new()
-              var sky = Sky.new()
-              var sky_material = ProceduralSkyMaterial.new()
+              mesh.radius=radius
+              mesh.height=radius*2.0
+              mesh.radial_segments=12
+              mesh.rings=6
 
-              sky_material.sky_top_color = Color("377fbc")
-              sky_material.sky_horizon_color = Color("d9e4e9")
-              sky_material.ground_horizon_color = Color("c9b795")
-              sky_material.ground_bottom_color = Color("80664e")
+              obj.mesh=mesh
+              obj.material_override=material(col)
 
-              sky.sky_material = sky_material
+              parent.add_child(obj)
+              obj.position=pos
 
-              env.background_mode = Environment.BG_SKY
-              env.sky = sky
-              env.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
-              env.ambient_light_color = Color("dbe7fa")
-              env.ambient_light_energy = 0.58
-              env.tonemap_mode = Environment.TONE_MAPPER_FILMIC
+              return obj
 
-              world.environment = env
+          func create_environment():
+              var world=WorldEnvironment.new()
+              var env=Environment.new()
+              var sky=Sky.new()
+              var sky_mat=ProceduralSkyMaterial.new()
+
+              sky_mat.sky_top_color=Color("347cbe")
+              sky_mat.sky_horizon_color=Color("dce7ef")
+              sky_mat.ground_horizon_color=Color("cfb690")
+              sky_mat.ground_bottom_color=Color("8d7255")
+
+              sky.sky_material=sky_mat
+
+              env.background_mode=Environment.BG_SKY
+              env.sky=sky
+
+              env.ambient_light_source=Environment.AMBIENT_SOURCE_COLOR
+              env.ambient_light_color=Color("e0eaff")
+              env.ambient_light_energy=0.58
+              env.tonemap_mode=Environment.TONE_MAPPER_FILMIC
+
+              world.environment=env
               add_child(world)
 
-              sun = DirectionalLight3D.new()
-              sun.rotation_degrees = Vector3(-48,-32,0)
-              sun.light_color = Color("fff0d0")
-              sun.light_energy = 1.7
-              sun.shadow_enabled = true
-              sun.directional_shadow_max_distance = 42
+              sun=DirectionalLight3D.new()
+              sun.rotation_degrees=Vector3(-48,-30,0)
+              sun.light_color=Color("fff0d5")
+              sun.light_energy=1.8
+              sun.shadow_enabled=true
+              sun.directional_shadow_max_distance=40
+
               add_child(sun)
 
-          func building(pos, width, depth, height):
+          func create_map():
+              box(self,Vector3(0,-0.5,0),
+                  Vector3(54,1,54),SAND,true)
+
+              for side in [-1,1]:
+                  box(self,Vector3(0,3.5,side*26),
+                      Vector3(52,7,1),WALL,true)
+
+                  box(self,Vector3(side*26,3.5,0),
+                      Vector3(1,7,52),WALL,true)
+
+                  for n in range(9):
+                      box(self,
+                          Vector3(-24+n*6,3.5,side*25.45),
+                          Vector3(0.4,7,0.4),
+                          Color("aa906b"))
+
+              building(Vector3(-16,0,-6),9,12,8)
+              building(Vector3(16,0,6),9,12,8)
+              building(Vector3(-16,0,15),9,8,6)
+              building(Vector3(16,0,-15),9,8,6)
+
+              container_box(Vector3(-6,0,-3),BLUE)
+              container_box(Vector3(6,0,3),RED)
+
+              crate(Vector3(-4,0,11))
+              crate(Vector3(-6,0,11))
+              crate(Vector3(-6,1.7,11))
+              crate(Vector3(4,0,-11))
+              crate(Vector3(6,0,-11))
+              crate(Vector3(6,1.7,-11))
+              crate(Vector3(-10,0,-16))
+              crate(Vector3(10,0,16))
+
+              for i in range(12):
+                  box(self,
+                      Vector3(-24+i*4.3,0.006,0),
+                      Vector3(0.018,0.01,50),
+                      Color("af936c"))
+
+                  box(self,
+                      Vector3(0,0.008,-24+i*4.3),
+                      Vector3(50,0.01,0.018),
+                      Color("af936c"))
+
+              for pos in [
+                  Vector3(-9,0,19),
+                  Vector3(9,0,-19),
+                  Vector3(-21,0,-19),
+                  Vector3(21,0,19)
+              ]:
+                  street_light(pos)
+
+          func street_light(pos):
+              box(self,pos+Vector3(0,2.8,0),
+                  Vector3(0.15,5.6,0.15),METAL,true)
+
+              box(self,pos+Vector3(0.45,5.5,0),
+                  Vector3(1.05,0.14,0.17),METAL)
+
+              box(self,pos+Vector3(0.85,5.4,0),
+                  Vector3(0.47,0.12,0.3),
+                  Color("e1ddbf"))
+
+          func building(pos,width,depth,height):
               box(self,pos+Vector3(0,height/2.0,0),
                   Vector3(width,height,depth),WALL,true)
 
               box(self,pos+Vector3(0,height+0.15,0),
                   Vector3(width+0.45,0.3,depth+0.45),
-                  Color("967c5b"))
+                  Color("a78b67"))
 
-              box(self,pos+Vector3(0,0.32,0),
-                  Vector3(width+0.08,0.64,depth+0.08),
-                  Color("8c795e"))
+              box(self,pos+Vector3(0,0.4,0),
+                  Vector3(width+0.08,0.8,depth+0.08),
+                  Color("948061"))
 
               for side in [-1,1]:
-                  for k in range(3):
-                      var px = -width*0.32+k*width*0.32
-                      var p = pos+Vector3(px,height*0.65,
+                  for i in range(3):
+                      var px=-width*0.32+i*width*0.32
+
+                      var window_pos=pos+Vector3(
+                          px,height*0.65,
                           side*(depth/2.0+0.04))
 
-                      box(self,p,Vector3(1.3,1.55,0.08),
-                          Color("334950"))
+                      box(self,window_pos,
+                          Vector3(1.35,1.55,0.09),
+                          Color("354c59"))
 
-                      box(self,p+Vector3(0,-0.85,0),
-                          Vector3(1.65,0.16,0.34),
-                          Color("e2d1b4"))
+                      box(self,
+                          window_pos+Vector3(0,-0.85,0),
+                          Vector3(1.65,0.13,0.35),
+                          Color("e4d2ac"))
 
-                      box(self,p+Vector3(0,0,side*0.055),
-                          Vector3(0.08,1.55,0.07),
-                          Color("202e33"))
+                      box(self,
+                          window_pos+Vector3(0,0,side*0.06),
+                          Vector3(0.08,1.55,0.06),
+                          METAL)
 
-              for side in [-1,1]:
-                  box(self,pos+Vector3(side*width/2.0,
-                      height*0.6,0),
-                      Vector3(0.13,1.4,2.1),
-                      Color("344a53"))
+                  box(self,
+                      pos+Vector3(0,1.4,
+                      side*(depth/2.0+0.04)),
+                      Vector3(1.8,2.8,0.1),
+                      Color("614932"))
 
-          func crate(pos):
-              var s = 1.7
-
-              box(self,pos+Vector3(0,s/2,0),
-                  Vector3(s,s,s),WOOD,true)
-
-              for side in [-1,1]:
-                  for offset in [-0.67,0.67]:
-                      box(self,pos+Vector3(offset,0.85,
-                          side*0.87),
-                          Vector3(0.14,1.7,0.09),
-                          Color("bc8a53"))
-
-                      box(self,pos+Vector3(side*0.87,0.85,
-                          offset),
-                          Vector3(0.09,1.7,0.14),
-                          Color("bc8a53"))
-
-                  box(self,pos+Vector3(0,0.85,side*0.9),
-                      Vector3(1.72,0.12,0.06),
-                      Color("503d2d"))
-
-          func container_model(pos, col):
+          func container_box(pos,col):
               box(self,pos+Vector3(0,1.35,0),
-                  Vector3(3.0,2.7,5.8),col,true)
+                  Vector3(3.1,2.7,5.8),col,true)
 
               for side in [-1,1]:
                   for i in range(10):
-                      box(self,pos+Vector3(side*1.52,
-                          1.35,-2.6+i*0.57),
-                          Vector3(0.09,2.57,0.09),
-                          col.lightened(0.12))
+                      box(self,pos+Vector3(
+                          side*1.57,1.35,-2.6+i*0.57),
+                          Vector3(0.09,2.55,0.1),
+                          col.lightened(0.15))
 
-                  for y in [0.12,2.6]:
-                      box(self,pos+Vector3(side*1.52,y,0),
-                          Vector3(0.12,0.16,5.86),
-                          STEEL)
+                  for yy in [0.1,2.6]:
+                      box(self,pos+Vector3(
+                          side*1.57,yy,0),
+                          Vector3(0.11,0.17,5.9),METAL)
 
-                  for xx in [-0.85,0.85]:
-                      box(self,pos+Vector3(xx,1.35,
-                          side*2.94),
-                          Vector3(0.09,2.54,0.1),
-                          STEEL)
+                  for xx in [-0.9,0.9]:
+                      box(self,pos+Vector3(
+                          xx,1.35,side*2.95),
+                          Vector3(0.11,2.6,0.12),METAL)
 
-          func make_map():
-              box(self,Vector3(0,-0.5,0),
-                  Vector3(52,1,52),SAND,true)
+          func crate(pos):
+              box(self,pos+Vector3(0,0.85,0),
+                  Vector3(1.7,1.7,1.7),WOOD,true)
 
               for side in [-1,1]:
-                  box(self,Vector3(0,3.5,side*25),
-                      Vector3(50,7,1),WALL,true)
+                  for x in [-0.67,0.67]:
+                      box(self,
+                          pos+Vector3(x,0.85,side*0.87),
+                          Vector3(0.14,1.7,0.09),
+                          Color("bb8955"))
 
-                  box(self,Vector3(side*25,3.5,0),
-                      Vector3(1,7,50),WALL,true)
+                      box(self,
+                          pos+Vector3(side*0.87,0.85,x),
+                          Vector3(0.09,1.7,0.14),
+                          Color("bb8955"))
 
-                  for i in range(8):
-                      box(self,Vector3(-21+i*6,
-                          3.5,side*24.45),
-                          Vector3(0.35,7,0.4),
-                          Color("af9572"))
+                  for yy in [0.15,1.55]:
+                      box(self,
+                          pos+Vector3(0,yy,side*0.89),
+                          Vector3(1.7,0.12,0.08),
+                          Color("bc8750"))
 
-              building(Vector3(-16,0,-5),9,12,8)
-              building(Vector3(16,0,5),9,12,8)
-              building(Vector3(-16,0,15),9,7,6)
-              building(Vector3(16,0,-15),9,7,6)
-
-              container_model(Vector3(-6,0,-3),BLUE)
-              container_model(Vector3(6,0,3),RED)
-
-              crate(Vector3(-4,0,10))
-              crate(Vector3(-5.9,0,10))
-              crate(Vector3(4,0,-10))
-              crate(Vector3(5.9,0,-10))
-
-              crate(Vector3(-10,0,-15))
-              crate(Vector3(10,0,15))
-
-              for i in range(4):
-                  box(self,Vector3(-10,0.16+i*0.16,
-                      5-i*0.55),
-                      Vector3(3,0.32+i*0.32,0.55),
-                      Color("9c8c71"),true)
-
-              box(self,Vector3(-10,0.6,2),
-                  Vector3(3,1.2,4),
-                  Color("ab9676"),true)
-
-              for i in range(10):
-                  box(self,Vector3(-22+i*4.8,0.007,0),
-                      Vector3(0.025,0.01,48),
-                      Color("b59970"))
-
-              for i in range(10):
-                  box(self,Vector3(0,0.009,-22+i*4.8),
-                      Vector3(48,0.01,0.025),
-                      Color("b59970"))
-
-          func make_player():
-              player = CharacterBody3D.new()
+          func create_player():
+              player=CharacterBody3D.new()
               add_child(player)
-              player.position = spawn_pos
+              player.position=spawn
 
-              player_shape = CollisionShape3D.new()
+              collider=CollisionShape3D.new()
 
-              var capsule = CapsuleShape3D.new()
-              capsule.radius = 0.36
-              capsule.height = 1.8
+              var shape=CapsuleShape3D.new()
+              shape.radius=0.36
+              shape.height=1.8
 
-              player_shape.shape = capsule
-              player_shape.position.y = 0.9
-              player.add_child(player_shape)
+              collider.shape=shape
+              collider.position.y=0.9
 
-              camera = Camera3D.new()
-              player.add_child(camera)
+              player.add_child(collider)
 
-              camera.position.y = 1.62
-              camera.near = 0.035
-              camera.far = 110.0
-              camera.fov = 76
-              camera.current = true
+              cam=Camera3D.new()
+              player.add_child(cam)
 
-              weapon = Node3D.new()
-              camera.add_child(weapon)
-              weapon.position = Vector3(0.23,-0.22,-0.48)
+              cam.position.y=1.62
+              cam.fov=76
+              cam.near=0.035
+              cam.far=130
+              cam.current=true
 
-              make_weapon()
+              gun=Node3D.new()
+              cam.add_child(gun)
 
-          func make_weapon():
-              box(weapon,Vector3(0,0,0),
-                  Vector3(0.115,0.125,0.45),STEEL)
+              create_weapon()
 
-              box(weapon,Vector3(0,0.055,-0.03),
-                  Vector3(0.105,0.055,0.4),DARK)
+          func create_weapon():
+              gun.position=Vector3(0.23,-0.22,-0.48)
 
-              box(weapon,Vector3(0,-0.025,-0.32),
-                  Vector3(0.11,0.1,0.25),
-                  Color("7d482c"))
+              box(gun,Vector3.ZERO,
+                  Vector3(0.115,0.125,0.45),METAL)
 
-              box(weapon,Vector3(0,0.01,-0.5),
-                  Vector3(0.04,0.04,0.4),STEEL)
+              box(gun,Vector3(0,0.055,-0.03),
+                  Vector3(0.105,0.055,0.4),BLACK)
 
-              box(weapon,Vector3(0,0.015,-0.7),
-                  Vector3(0.055,0.055,0.075),DARK)
+              box(gun,Vector3(0,-0.025,-0.32),
+                  Vector3(0.11,0.1,0.25),WOOD)
 
-              box(weapon,Vector3(0,-0.11,-0.08),
-                  Vector3(0.085,0.19,0.12),DARK)
+              box(gun,Vector3(0,0.01,-0.5),
+                  Vector3(0.04,0.04,0.4),METAL)
 
-              var magazine = box(weapon,
+              box(gun,Vector3(0,0.015,-0.7),
+                  Vector3(0.055,0.055,0.075),BLACK)
+
+              box(gun,Vector3(0,-0.11,-0.08),
+                  Vector3(0.085,0.19,0.12),BLACK)
+
+              var mag=box(gun,
                   Vector3(0,-0.205,-0.095),
-                  Vector3(0.08,0.105,0.105),STEEL)
+                  Vector3(0.08,0.105,0.105),METAL)
 
-              magazine.rotation_degrees.x = 13
+              mag.rotation_degrees.x=13
 
-              box(weapon,Vector3(0,0.105,0.02),
-                  Vector3(0.04,0.045,0.055),DARK)
+              box(gun,Vector3(0,0.105,0.02),
+                  Vector3(0.04,0.045,0.055),BLACK)
 
-              box(weapon,Vector3(0,0.095,-0.43),
-                  Vector3(0.025,0.05,0.025),DARK)
+              box(gun,Vector3(0,0.095,-0.43),
+                  Vector3(0.025,0.05,0.025),BLACK)
 
               for i in range(6):
-                  box(weapon,Vector3(0,0.088,-0.18+i*0.035),
+                  box(gun,
+                      Vector3(0,0.088,-0.18+i*0.035),
                       Vector3(0.105,0.012,0.012),
                       Color("67717c"))
 
-              var hand = box(weapon,
+              var hand=box(gun,
                   Vector3(-0.09,-0.13,-0.28),
                   Vector3(0.12,0.16,0.18),
-                  Color("4b5040"))
+                  Color("424b38"))
 
-              hand.rotation_degrees.z = -18
+              hand.rotation_degrees.z=-18
 
-              var arm = box(weapon,
+              var arm=box(gun,
                   Vector3(-0.14,-0.22,-0.13),
                   Vector3(0.14,0.15,0.34),
-                  Color("6d7556"))
+                  Color("697551"))
 
-              arm.rotation_degrees.x = 20
-              arm.rotation_degrees.y = 12
+              arm.rotation_degrees.x=20
+              arm.rotation_degrees.y=12
 
-              box(weapon,Vector3(0.05,-0.16,0.12),
+              box(gun,Vector3(0.05,-0.16,0.12),
                   Vector3(0.13,0.17,0.17),
                   Color("414b38"))
 
-              muzzle = sphere(weapon,
+              muzzle=ball(gun,
                   Vector3(0,0.015,-0.78),
-                  0.065,Color("ffb13b"))
+                  0.065,Color("ffbb33"))
 
-              var flashmat = StandardMaterial3D.new()
-              flashmat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-              flashmat.albedo_color = Color("ffdf68")
-              muzzle.material_override = flashmat
-              muzzle.visible = false
+              var m=StandardMaterial3D.new()
+              m.shading_mode=BaseMaterial3D.SHADING_MODE_UNSHADED
+              m.albedo_color=Color("ffdf68")
 
-          func make_bots():
-              var points = [
-                  Vector3(0,0.1,-15),
+              muzzle.material_override=m
+              muzzle.visible=false
+
+              for part in gun.get_children():
+                  if part is MeshInstance3D:
+                      part.cast_shadow=GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+
+          func create_enemies():
+              var points=[
+                  Vector3(0,0.1,-17),
                   Vector3(-10,0.1,-10),
                   Vector3(10,0.1,-10),
-                  Vector3(-9,0.1,8),
-                  Vector3(10,0.1,8)
+                  Vector3(-9,0.1,7),
+                  Vector3(9,0.1,8)
               ]
 
               for point in points:
-                  var enemy = CharacterBody3D.new()
+                  var enemy=CharacterBody3D.new()
                   add_child(enemy)
-                  enemy.position = point
+                  enemy.position=point
 
-                  var collider = CollisionShape3D.new()
-                  var capsule = CapsuleShape3D.new()
-                  capsule.height = 1.8
-                  capsule.radius = 0.38
-                  collider.shape = capsule
-                  collider.position.y = 0.9
-                  enemy.add_child(collider)
+                  var collision=CollisionShape3D.new()
+                  var shape=CapsuleShape3D.new()
+
+                  shape.height=1.8
+                  shape.radius=0.38
+
+                  collision.shape=shape
+                  collision.position.y=0.9
+                  enemy.add_child(collision)
 
                   for side in [-1,1]:
-                      box(enemy,Vector3(side*0.145,
-                          0.39,0),
+                      box(enemy,
+                          Vector3(side*0.145,0.39,0),
                           Vector3(0.245,0.74,0.28),
-                          Color("3c433d"))
+                          Color("40483e"))
 
-                      box(enemy,Vector3(side*0.145,
-                          0.09,-0.065),
-                          Vector3(0.25,0.18,0.4),
-                          DARK)
+                      box(enemy,
+                          Vector3(side*0.145,0.09,-0.065),
+                          Vector3(0.25,0.18,0.4),BLACK)
 
-                      box(enemy,Vector3(side*0.34,
-                          1.15,0),
-                          Vector3(0.17,0.55,0.24),
-                          RED)
+                      box(enemy,
+                          Vector3(side*0.34,1.15,0),
+                          Vector3(0.17,0.55,0.24),RED)
 
                   box(enemy,Vector3(0,1.05,0),
                       Vector3(0.56,0.7,0.34),RED)
 
                   box(enemy,Vector3(0,1.1,-0.13),
-                      Vector3(0.47,0.5,0.18),
-                      Color("303c42"))
+                      Vector3(0.47,0.5,0.18),METAL)
 
-                  sphere(enemy,Vector3(0,1.59,0),
-                      0.225,Color("92735a"))
+                  ball(enemy,Vector3(0,1.59,0),
+                      0.225,Color("99775d"))
 
-                  var helmet = sphere(enemy,
-                      Vector3(0,1.71,0),
-                      0.25,Color("35423d"))
+                  var helmet=ball(enemy,
+                      Vector3(0,1.71,0),0.25,
+                      Color("35423d"))
 
-                  helmet.scale.y = 0.69
+                  helmet.scale.y=0.69
 
-                  box(enemy,Vector3(0,1.62,-0.19),
-                      Vector3(0.36,0.11,0.09),
-                      Color("172127"))
+                  box(enemy,
+                      Vector3(0,1.62,-0.19),
+                      Vector3(0.36,0.11,0.09),BLACK)
 
-                  box(enemy,Vector3(0.16,1.13,-0.35),
-                      Vector3(0.12,0.14,0.75),STEEL)
+                  box(enemy,
+                      Vector3(0.16,1.13,-0.35),
+                      Vector3(0.12,0.14,0.75),METAL)
 
-                  bots.append({
+                  enemies.append({
                       "body":enemy,
                       "home":point,
                       "hp":100,
-                      "wait":0.0,
                       "attack":2.5,
-                      "phase":randf()*6.28
+                      "respawn":0.0,
+                      "phase":randf()*6.28,
+                      "blind":0.0
                   })
 
-          func label_ui(parent, text_value, pos, size,
-                  font_size, color):
-              var label = Label.new()
+          func create_label(parent,value,pos,sz,fs,col):
+              var label=Label.new()
               parent.add_child(label)
-              label.text = text_value
-              label.position = pos
-              label.size = size
-              label.add_theme_font_size_override(
-                  "font_size",font_size)
-              label.add_theme_color_override("font_color",color)
+
+              label.text=value
+              label.position=pos
+              label.size=sz
+              label.add_theme_font_size_override("font_size",fs)
+              label.add_theme_color_override("font_color",col)
+              label.mouse_filter=Control.MOUSE_FILTER_IGNORE
+
               return label
 
-          func button_ui(parent, title, pos, size, callback):
-              var button = Button.new()
-              parent.add_child(button)
-              button.text = title
-              button.position = pos
-              button.size = size
+          func create_button(value,pos,callback):
+              var button=Button.new()
+              menu.add_child(button)
 
-              var style = StyleBoxFlat.new()
-              style.bg_color = Color("283a4a")
-              style.border_color = GOLD
-              style.border_width_left = 5
-              style.corner_radius_top_left = 4
-              style.corner_radius_bottom_left = 4
-              style.corner_radius_top_right = 4
-              style.corner_radius_bottom_right = 4
+              button.text=value
+              button.position=pos
+              button.size=Vector2(420,69)
+
+              var style=StyleBoxFlat.new()
+              style.bg_color=Color("263746")
+              style.border_color=GOLD
+              style.border_width_left=6
+              style.corner_radius_top_left=5
+              style.corner_radius_top_right=5
+              style.corner_radius_bottom_left=5
+              style.corner_radius_bottom_right=5
 
               button.add_theme_stylebox_override("normal",style)
-              button.add_theme_font_size_override("font_size",25)
+              button.add_theme_font_size_override("font_size",23)
               button.pressed.connect(callback)
+
               return button
 
-          func make_ui():
-              canvas = CanvasLayer.new()
+          func create_interface():
+              canvas=CanvasLayer.new()
               add_child(canvas)
 
-              hud = Control.new()
+              hud=Control.new()
               canvas.add_child(hud)
+
               hud.set_anchors_and_offsets_preset(
                   Control.PRESET_FULL_RECT)
-              hud.mouse_filter = Control.MOUSE_FILTER_IGNORE
+
+              hud.mouse_filter=Control.MOUSE_FILTER_IGNORE
               hud.draw.connect(draw_hud)
 
-              menu = ColorRect.new()
+              menu=ColorRect.new()
               canvas.add_child(menu)
+
               menu.set_anchors_and_offsets_preset(
                   Control.PRESET_FULL_RECT)
 
-              menu.color = Color(0.025,0.05,0.08,0.62)
+              menu.color=Color(0.025,0.05,0.08,0.64)
 
-              menu_title = label_ui(menu,"FRONTLINE",
-                  Vector2(65,78),Vector2(690,110),
+              title=create_label(menu,"FRONTLINE",
+                  Vector2(65,75),Vector2(750,115),
                   72,Color.WHITE)
 
-              label_ui(menu,"B L A C K   S T O R M",
-                  Vector2(70,175),Vector2(590,60),
-                  27,GOLD)
+              create_label(menu,"B L A C K   S T O R M",
+                  Vector2(70,175),Vector2(650,60),
+                  28,GOLD)
 
-              label_ui(menu,"TACTICAL MOBILE FPS",
-                  Vector2(72,229),Vector2(600,45),
-                  18,Color("b4c7d4"))
+              create_label(menu,"TACTICAL MOBILE FPS",
+                  Vector2(72,228),Vector2(650,45),
+                  18,Color("b5c9d8"))
 
-              button_ui(menu,"ИГРАТЬ С БОТАМИ",
-                  Vector2(70,310),Vector2(390,75),
-                  start_match)
+              create_button("ИГРАТЬ С БОТАМИ",
+                  Vector2(70,305),start_game)
 
-              button_ui(menu,"КАЧЕСТВО ГРАФИКИ",
-                  Vector2(70,405),Vector2(390,65),
-                  toggle_quality)
+              quality_button=create_button(
+                  "ГРАФИКА: СРЕДНЯЯ",
+                  Vector2(70,395),change_quality)
 
-              button_ui(menu,"ЧУВСТВИТЕЛЬНОСТЬ",
-                  Vector2(70,490),Vector2(390,65),
-                  toggle_sensitivity)
+              sensitivity_button=create_button(
+                  "ЧУВСТВИТЕЛЬНОСТЬ: 4",
+                  Vector2(70,485),change_sensitivity)
 
-              label_ui(menu,"SANDSTORM  /  ALPHA 2.0",
+              create_label(menu,"SANDSTORM   |   ALPHA 2.1",
                   Vector2(70,620),Vector2(700,45),
-                  21,Color("d0dae2"))
+                  20,Color("ccdae5"))
 
-          func show_menu():
-              active = false
-              menu.visible = true
-              weapon.visible = false
-              camera.global_position = Vector3(8,10,19)
-              camera.look_at(Vector3(0,1,0))
+          func change_quality():
+              quality=(quality+1)%3
+
+              var names=["НИЗКАЯ","СРЕДНЯЯ","ВЫСОКАЯ"]
+              var scales=[0.65,0.85,1.0]
+
+              sun.shadow_enabled=quality>0
+              get_viewport().scaling_3d_scale=scales[quality]
+
+              quality_button.text="ГРАФИКА: "+names[quality]
+
+              Engine.max_fps=30 if quality==0 else 60
+
+          func change_sensitivity():
+              sensitivity+=0.001
+
+              if sensitivity>0.0071:
+                  sensitivity=0.002
+
+              sensitivity_button.text="ЧУВСТВИТЕЛЬНОСТЬ: "+str(
+                  roundi(sensitivity*1000))
+
+          func clear_controls():
+              move_id=-1
+              fire_id=-1
+              look_id=-1
+              aim_id=-1
+              crouch_id=-1
+              movement=Vector2.ZERO
+
+          func open_menu():
+              active=false
+              clear_controls()
+              menu.visible=true
+              gun.visible=false
+
+              cam.global_position=Vector3(9,11,20)
+              cam.look_at(Vector3(0,1,0))
+
               hud.queue_redraw()
 
-          func toggle_quality():
-              quality = (quality+1)%3
-              sun.shadow_enabled = quality > 0
+          func respawn_player():
+              player.position=spawn
+              player.velocity=Vector3.ZERO
+              player.rotation=Vector3.ZERO
 
-              var scales = [0.65,0.85,1.0]
-              get_viewport().scaling_3d_scale = scales[quality]
+              cam.position=Vector3(0,1.62,0)
+              cam.rotation=Vector3.ZERO
 
-              var levels = ["НИЗКОЕ","СРЕДНЕЕ","ВЫСОКОЕ"]
+              yaw=0
+              pitch=0
+              recoil=0
 
-              for item in menu.get_children():
-                  if item is Button and item.position.y == 405:
-                      item.text = levels[quality]
+              hp=100
+              ammo=30
+              reserve=120
 
-          func toggle_sensitivity():
-              sensitivity += 0.001
+              grenade_count=[2,2,2]
+              grenade_wait=0
 
-              if sensitivity > 0.0071:
-                  sensitivity = 0.002
+              protection=2.5
+              cooldown=0
+              reload_time=0
+              damage_flash=0
+              flash=0
 
-              for item in menu.get_children():
-                  if item is Button and item.position.y == 490:
-                      item.text = "ЧУВСТВИТЕЛЬНОСТЬ: " + str(
-                          roundi(sensitivity*1000))
+              clear_controls()
 
-          func reset_player():
-              hp = 100
-              ammo = 30
-              reserve = 120
-              grenade_count = [2,2,2]
-              player.position = spawn_pos
-              player.velocity = Vector3.ZERO
+          func start_game():
+              active=true
+              menu.visible=false
+              gun.visible=true
 
-              camera.position = Vector3(0,1.62,0)
-              camera.rotation = Vector3.ZERO
-              player.rotation = Vector3.ZERO
+              title.text="FRONTLINE"
 
-              yaw = 0.0
-              pitch = 0.0
-              cooldown = 0.0
-              reloading = 0.0
-              invincible = 2.5
-              flash_time = 0.0
-              damage_time = 0.0
-              recoil = 0.0
-              clear_input()
+              kills=0
+              deaths=0
+              elapsed=0
 
-          func start_match():
-              menu.visible = false
-              active = true
-              ended = false
-              weapon.visible = true
-              kills = 0
-              deaths = 0
-              elapsed = 0.0
+              respawn_player()
 
-              reset_player()
-
-              for b in bots:
-                  b.body.position = b.home
-                  b.hp = 100
-                  b.body.visible = true
-                  b.body.collision_layer = 1
-                  b.body.collision_mask = 1
-                  b.wait = 0.0
-                  b.attack = 2.5
+              for enemy in enemies:
+                  enemy.body.position=enemy.home
+                  enemy.body.visible=true
+                  enemy.body.collision_layer=1
+                  enemy.body.collision_mask=1
+                  enemy.body.velocity=Vector3.ZERO
+                  enemy.hp=100
+                  enemy.attack=2.5
+                  enemy.blind=0
 
               for g in grenades:
-                  if is_instance_valid(g.body):
-                      g.body.queue_free()
+                  g.body.queue_free()
 
               grenades.clear()
 
-              for cloud in smoke_clouds:
+              for cloud in clouds:
                   cloud.node.queue_free()
 
-              smoke_clouds.clear()
+              clouds.clear()
 
-          func clear_input():
-              movement_id = -1
-              look_id = -1
-              fire_id = -1
-              aim_id = -1
-              crouch_id = -1
-              move_input = Vector2.ZERO
+              for effect in effects:
+                  effect.node.queue_free()
+
+              effects.clear()
 
           func _notification(what):
-              if what == NOTIFICATION_APPLICATION_FOCUS_OUT:
-                  clear_input()
+              if what==NOTIFICATION_APPLICATION_FOCUS_OUT:
+                  clear_controls()
 
           func _input(event):
               if not active:
                   return
 
-              var screen = get_viewport().get_visible_rect().size
-              var w = screen.x
-              var h = screen.y
+              var screen=get_viewport().get_visible_rect().size
+              var w=screen.x
+              var h=screen.y
 
               if event is InputEventScreenTouch:
-                  var pt = event.position
-                  var id = event.index
+                  var pt=event.position
+                  var id=event.index
 
                   if not event.pressed:
-                      if id == movement_id:
-                          movement_id = -1
-                          move_input = Vector2.ZERO
-                      if id == look_id:
-                          look_id = -1
-                      if id == fire_id:
-                          fire_id = -1
-                      if id == aim_id:
-                          aim_id = -1
-                      if id == crouch_id:
-                          crouch_id = -1
+                      if id==move_id:
+                          move_id=-1
+                          movement=Vector2.ZERO
+
+                      if id==look_id:
+                          look_id=-1
+
+                      if id==fire_id:
+                          fire_id=-1
+
+                      if id==aim_id:
+                          aim_id=-1
+
+                      if id==crouch_id:
+                          crouch_id=-1
+
                       return
 
-                  if pt.distance_to(Vector2(w-132,h-225))<82:
-                      fire_id = id
+                  if pt.distance_to(Vector2(w-132,h-225))<83:
+                      fire_id=id
+                      shoot()
+
                   elif pt.distance_to(Vector2(w-128,h-408))<55:
-                      aim_id = id
+                      aim_id=id
+
                   elif pt.distance_to(Vector2(w-274,h-90))<55:
                       reload_weapon()
+
                   elif pt.distance_to(Vector2(w-85,h-75))<55:
                       if player.is_on_floor():
-                          player.velocity.y = 6.1
+                          player.velocity.y=6.5
+
                   elif pt.distance_to(Vector2(w-408,h-85))<52:
-                      crouch_id = id
-                  elif pt.distance_to(Vector2(w-285,h-245))<46:
+                      crouch_id=id
+
+                  elif pt.distance_to(Vector2(w-285,h-245))<48:
                       throw_grenade(0)
-                  elif pt.distance_to(Vector2(w-397,h-245))<46:
+
+                  elif pt.distance_to(Vector2(w-397,h-245))<48:
                       throw_grenade(1)
-                  elif pt.distance_to(Vector2(w-509,h-245))<46:
+
+                  elif pt.distance_to(Vector2(w-509,h-245))<48:
                       throw_grenade(2)
-                  elif pt.distance_to(Vector2(w-56,55))<40:
-                      clear_input()
-                      show_menu()
-                  elif pt.x<w*0.38 and movement_id==-1:
-                      movement_id = id
-                      move_origin = pt
+
+                  elif pt.distance_to(Vector2(w-56,55))<42:
+                      open_menu()
+
+                  elif pt.x<w*0.38 and move_id==-1:
+                      move_id=id
+                      joystick=pt
+
                   elif look_id==-1:
-                      look_id = id
+                      look_id=id
 
               if event is InputEventScreenDrag:
-                  if event.index == movement_id:
-                      move_input = (
-                          (event.position-move_origin)/81.0
+                  if event.index==move_id:
+                      movement=(
+                          (event.position-joystick)/81.0
                       ).limit_length(1.0)
 
-                  if event.index == look_id or (
-                      event.index == fire_id and look_id == -1):
+                  if event.index==look_id or (
+                      event.index==fire_id and look_id==-1):
 
-                      var factor = sensitivity
+                      var factor=sensitivity
 
-                      if aim_id != -1:
-                          factor *= 0.57
+                      if aim_id!=-1:
+                          factor*=0.55
 
-                      yaw -= event.relative.x*factor
-                      pitch -= event.relative.y*factor
-                      pitch = clampf(pitch,-1.4,1.4)
+                      yaw-=event.relative.x*factor
+                      pitch-=event.relative.y*factor
+
+                      pitch=clampf(pitch,-1.4,1.4)
 
           func _physics_process(dt):
               if not active:
                   return
 
-              elapsed += dt
-              cooldown -= dt
-              muzzle_time -= dt
-              grenade_cooldown -= dt
-              damage_time -= dt
-              hit_time -= dt
-              flash_time -= dt
-              invincible -= dt
+              elapsed+=dt
+              cooldown-=dt
+              protection-=dt
+              damage_flash-=dt
+              flash-=dt
+              hitmarker-=dt
+              muzzle_time-=dt
+              grenade_wait-=dt
 
-              player.rotation.y = yaw
-              camera.rotation.x = pitch+recoil
+              player.rotation.y=yaw
+              cam.rotation.x=pitch+recoil
 
-              recoil = move_toward(recoil,0.0,dt*0.32)
+              recoil=move_toward(recoil,0.0,dt*0.31)
 
-              var crouched = crouch_id!=-1
-              var target_height = 1.62
+              var crouch=crouch_id!=-1
+              var target_height=1.05 if crouch else 1.62
 
-              if crouched:
-                  target_height = 1.05
-
-              camera.position.y = lerpf(
-                  camera.position.y,target_height,
+              cam.position.y=lerpf(
+                  cam.position.y,target_height,
                   minf(1.0,dt*13.0))
 
-              var capsule = player_shape.shape as CapsuleShape3D
-              capsule.height = 1.25 if crouched else 1.8
-              player_shape.position.y = capsule.height/2.0
+              var shape=collider.shape as CapsuleShape3D
 
-              var speed = 5.2
+              shape.height=1.25 if crouch else 1.8
+              collider.position.y=shape.height/2.0
 
-              if crouched:
-                  speed = 2.4
+              var speed=5.3
+
+              if crouch:
+                  speed=2.4
               elif aim_id!=-1:
-                  speed = 3.0
+                  speed=3.0
 
-              var direction = player.transform.basis*Vector3(
-                  move_input.x,0,move_input.y)
+              var direction=player.transform.basis*Vector3(
+                  movement.x,0,movement.y)
 
-              player.velocity.x = move_toward(
+              player.velocity.x=move_toward(
                   player.velocity.x,direction.x*speed,dt*28)
 
-              player.velocity.z = move_toward(
+              player.velocity.z=move_toward(
                   player.velocity.z,direction.z*speed,dt*28)
 
               if not player.is_on_floor():
-                  player.velocity.y -= 17.0*dt
+                  player.velocity.y-=17.0*dt
 
               player.move_and_slide()
 
-              var zoom = 50.0 if aim_id!=-1 else 76.0
-              camera.fov = lerpf(camera.fov,zoom,minf(1,dt*12))
+              var zoom=50.0 if aim_id!=-1 else 76.0
 
-              var target_pos = Vector3(0.23,-0.22,-0.48)
+              cam.fov=lerpf(cam.fov,zoom,minf(1,dt*12))
+
+              var target=Vector3(0.23,-0.22,-0.48)
 
               if aim_id!=-1:
-                  target_pos = Vector3(0,-0.105,-0.42)
+                  target=Vector3(0,-0.105,-0.42)
 
-              var bob = sin(elapsed*10.0)*0.009*move_input.length()
-              target_pos.y += bob
+              target.y+=sin(elapsed*10)*0.009*movement.length()
 
-              if reloading > 0:
-                  reloading -= dt
-                  target_pos.y -= 0.22
+              if reload_time>0:
+                  reload_time-=dt
 
-                  if reloading <= 0:
-                      var amount = mini(30-ammo,reserve)
-                      ammo += amount
-                      reserve -= amount
+                  target.y-=0.23
 
-              weapon.position = weapon.position.lerp(
-                  target_pos,minf(1.0,dt*15.0))
+                  gun.rotation.z=lerpf(
+                      gun.rotation.z,0.42,minf(1,dt*10))
 
-              muzzle.visible = muzzle_time>0
+                  if reload_time<=0:
+                      var count=mini(30-ammo,reserve)
+                      ammo+=count
+                      reserve-=count
+              else:
+                  gun.rotation.z=lerpf(
+                      gun.rotation.z,0.0,minf(1,dt*12))
+
+              gun.position=gun.position.lerp(
+                  target,minf(1.0,dt*15))
+
+              muzzle.visible=muzzle_time>0
 
               if fire_id!=-1:
                   shoot()
 
-              update_bots(dt)
+              update_enemies(dt)
               update_grenades(dt)
               update_clouds(dt)
               update_effects(dt)
 
               if kills>=15 or deaths>=15:
-                  ended = true
-                  menu_title.text = "ПОБЕДА" if kills>=15 else "ПОРАЖЕНИЕ"
-                  show_menu()
+                  title.text="ПОБЕДА" if kills>=15 else "ПОРАЖЕНИЕ"
+                  open_menu()
 
               hud.queue_redraw()
 
-          func trace(from_pos,to_pos,exclude_list):
-              var query = PhysicsRayQueryParameters3D.create(
-                  from_pos,to_pos)
+          func trace(origin,target,exclude_objects):
+              var query=PhysicsRayQueryParameters3D.create(
+                  origin,target)
 
-              query.exclude = exclude_list
+              query.exclude=exclude_objects
 
               return get_world_3d().direct_space_state.intersect_ray(
                   query)
 
+          func reload_weapon():
+              if reload_time<=0 and ammo<30 and reserve>0:
+                  reload_time=1.85
+
           func shoot():
-              if cooldown>0 or reloading>0:
+              if cooldown>0 or reload_time>0:
                   return
 
               if ammo<=0:
                   reload_weapon()
                   return
 
-              ammo -= 1
-              cooldown = 0.105
-              muzzle_time = 0.045
+              ammo-=1
+              cooldown=0.105
+              muzzle_time=0.055
 
-              weapon.position.z += 0.045
+              gun.position.z+=0.045
 
-              var spread = 0.006+move_input.length()*0.023
+              var spread=0.006+movement.length()*0.024
 
               if aim_id!=-1:
-                  spread *= 0.42
+                  spread*=0.42
 
-              var origin = camera.global_position
-              var ray = -camera.global_transform.basis.z
+              if crouch_id!=-1:
+                  spread*=0.75
 
-              ray.x += randf_range(-spread,spread)
-              ray.y += randf_range(-spread,spread)
-              ray.z += randf_range(-spread,spread)
+              if not player.is_on_floor():
+                  spread*=2.0
 
-              var hit = trace(origin,origin+ray*100.0,
+              var origin=cam.global_position
+              var ray=-cam.global_transform.basis.z
+
+              ray.x+=randf_range(-spread,spread)
+              ray.y+=randf_range(-spread,spread)
+              ray.z+=randf_range(-spread,spread)
+
+              var hit=trace(origin,origin+ray*100,
                   [player.get_rid()])
 
               if not hit.is_empty():
-                  var enemy_hit = false
+                  var found=false
 
-                  for b in bots:
-                      if hit.collider==b.body and b.hp>0:
-                          var hit_height = hit.position.y-b.body.global_position.y
-                          var amount = 100 if hit_height>1.42 else 36
-                          damage_bot(b,amount)
-                          hit_time = 0.15
-                          enemy_hit = true
+                  for enemy in enemies:
+                      if hit.collider==enemy.body and enemy.hp>0:
+                          var height=(
+                              hit.position.y-
+                              enemy.body.global_position.y
+                          )
+
+                          var amount=105 if height>1.42 else 36
+
+                          damage_enemy(enemy,amount)
+
+                          hitmarker=0.16
+                          found=true
                           break
 
-                  if not enemy_hit:
-                      impact(hit.position,hit.normal)
+                  if not found:
+                      var mark=ball(self,
+                          hit.position+hit.normal*0.015,
+                          0.04,Color("413b33"))
 
-              recoil = minf(recoil+0.023,0.12)
-              yaw += randf_range(-0.004,0.004)
+                      effects.append({
+                          "node":mark,
+                          "time":3.0
+                      })
+
+              recoil=minf(recoil+0.023,0.13)
+              yaw+=randf_range(-0.004,0.004)
 
               if ammo<=0:
                   reload_weapon()
 
-          func impact(pos,normal):
-              var mark = sphere(self,
-                  pos+normal*0.012,0.045,
-                  Color("403930"))
-
-              effects.append({
-                  "node":mark,
-                  "time":3.0
-              })
-
-          func reload_weapon():
-              if reloading<=0 and ammo<30 and reserve>0:
-                  reloading = 1.85
-
-          func damage_bot(b,amount):
-              if b.hp<=0:
+          func damage_enemy(enemy,amount):
+              if enemy.hp<=0:
                   return
 
-              b.hp -= amount
+              enemy.hp-=amount
 
-              if b.hp<=0:
-                  kills += 1
-                  b.body.visible = false
-                  b.body.collision_layer = 0
-                  b.body.collision_mask = 0
-                  b.wait = 3.5
-                  reserve = mini(150,reserve+10)
+              if enemy.hp<=0:
+                  kills+=1
+                  enemy.body.visible=false
+                  enemy.body.collision_layer=0
+                  enemy.body.collision_mask=0
+                  enemy.respawn=3.5
 
-          func inside_smoke(a,b):
-              for cloud in smoke_clouds:
-                  var center = cloud.node.global_position
-                  var delta = b-a
-                  var t = clampf(
+                  reserve=mini(150,reserve+12)
+
+          func smoke_blocks(a,b):
+              for cloud in clouds:
+                  var center=cloud.node.global_position
+                  var delta=b-a
+
+                  var t=clampf(
                       (center-a).dot(delta)/
                       maxf(delta.length_squared(),0.001),
                       0.0,1.0)
@@ -1062,293 +1196,323 @@ jobs:
 
               return false
 
-          func update_bots(dt):
-              for b in bots:
-                  var body = b.body
+          func update_enemies(dt):
+              for enemy in enemies:
+                  var body=enemy.body
 
-                  if b.hp<=0:
-                      b.wait -= dt
+                  if enemy.hp<=0:
+                      enemy.respawn-=dt
 
-                      if b.wait<=0:
-                          b.hp = 100
-                          body.position = b.home
-                          body.visible = true
-                          body.collision_layer = 1
-                          body.collision_mask = 1
-                          body.velocity = Vector3.ZERO
-                          b.attack = 1.7
+                      if enemy.respawn<=0:
+                          enemy.hp=100
+                          enemy.blind=0
+                          body.position=enemy.home
+                          body.visible=true
+                          body.collision_layer=1
+                          body.collision_mask=1
+                          body.velocity=Vector3.ZERO
+                          enemy.attack=1.8
 
                       continue
 
-                  var eye = body.global_position+Vector3(0,1.55,0)
-                  var target = camera.global_position
-                  var delta = target-eye
-                  var dist = delta.length()
+                  enemy.attack-=dt
+                  enemy.blind-=dt
+                  enemy.phase+=dt
 
-                  b.attack -= dt
-                  b.phase += dt
+                  var eye=body.global_position+Vector3(0,1.55,0)
+                  var target=cam.global_position
+                  var delta=target-eye
+                  var distance=delta.length()
 
-                  var can_see = false
+                  var visible=false
 
-                  if dist<35 and not inside_smoke(eye,target):
-                      var result = trace(eye,target,[body.get_rid()])
-                      can_see = result.is_empty() or result.collider==player
+                  if distance<34 and enemy.blind<=0:
+                      if not smoke_blocks(eye,target):
+                          var hit=trace(
+                              eye,target,[body.get_rid()])
 
-                  var walk = Vector3.ZERO
+                          visible=hit.is_empty() or hit.collider==player
 
-                  if can_see:
-                      var flat = Vector3(delta.x,0,delta.z)
+                  var walk=Vector3.ZERO
+
+                  if visible:
+                      var flat=Vector3(delta.x,0,delta.z)
 
                       if flat.length()>0.01:
                           body.look_at(body.global_position+flat)
 
-                          if dist>5:
-                              walk = flat.normalized()*1.4
+                          if distance>5:
+                              walk=flat.normalized()*1.5
                           else:
-                              walk = Vector3(
-                                  sin(b.phase),0,cos(b.phase))*0.6
+                              walk=Vector3(
+                                  sin(enemy.phase),0,
+                                  cos(enemy.phase))*0.65
 
-                      if b.attack<=0:
-                          b.attack = randf_range(1.0,2.3)
+                      if enemy.attack<=0:
+                          enemy.attack=randf_range(1.1,2.3)
 
-                          if invincible<=0 and randf()<0.52:
-                              hp -= randi_range(7,14)
-                              damage_time = 0.20
+                          if protection<=0 and randf()<0.5:
+                              hp-=randi_range(7,14)
+                              damage_flash=0.2
 
                               if hp<=0:
-                                  deaths += 1
-                                  reset_player()
+                                  deaths+=1
+                                  respawn_player()
                                   return
 
                   else:
-                      walk = Vector3(
-                          sin(b.phase*0.7),0,
-                          cos(b.phase*0.7))*0.8
+                      walk=Vector3(
+                          sin(enemy.phase*0.7),0,
+                          cos(enemy.phase*0.7))*0.8
 
-                  body.velocity.x = walk.x
-                  body.velocity.z = walk.z
+                  body.velocity.x=walk.x
+                  body.velocity.z=walk.z
 
                   if not body.is_on_floor():
-                      body.velocity.y -= 17*dt
+                      body.velocity.y-=17*dt
 
                   body.move_and_slide()
 
           func throw_grenade(kind):
-              if grenade_count[kind]<=0 or grenade_cooldown>0:
+              if grenade_count[kind]<=0 or grenade_wait>0:
                   return
 
-              grenade_count[kind] -= 1
-              grenade_cooldown = 0.85
+              grenade_count[kind]-=1
+              grenade_wait=0.85
 
-              var obj = RigidBody3D.new()
+              var obj=RigidBody3D.new()
               add_child(obj)
 
-              var direction = -camera.global_transform.basis.z
-              obj.global_position = camera.global_position+direction*0.55
+              var direction=-cam.global_transform.basis.z
 
-              var shape = CollisionShape3D.new()
-              var collision = SphereShape3D.new()
-              collision.radius = 0.15
-              shape.shape = collision
+              obj.global_position=cam.global_position+direction*0.55
+
+              var shape=CollisionShape3D.new()
+              var sphere_shape=SphereShape3D.new()
+
+              sphere_shape.radius=0.15
+              shape.shape=sphere_shape
               obj.add_child(shape)
 
-              var colors = [
+              var colors=[
                   Color("505d42"),
                   Color("70858b"),
                   Color("b6b7a6")
               ]
 
-              sphere(obj,Vector3.ZERO,0.15,colors[kind])
+              ball(obj,Vector3.ZERO,0.15,colors[kind])
 
-              var physics = PhysicsMaterial.new()
-              physics.bounce = 0.38
-              physics.friction = 0.75
-              obj.physics_material_override = physics
+              var physics=PhysicsMaterial.new()
+              physics.bounce=0.38
+              physics.friction=0.75
 
+              obj.physics_material_override=physics
               obj.add_collision_exception_with(player)
-              obj.linear_velocity = direction*13.0+Vector3.UP*3.1
-              obj.angular_velocity = Vector3(6,4,3)
+
+              obj.linear_velocity=direction*13+Vector3.UP*3.1
+              obj.angular_velocity=Vector3(6,4,3)
 
               grenades.append({
                   "body":obj,
-                  "time":1.8,
-                  "kind":kind
+                  "kind":kind,
+                  "time":1.8
               })
 
           func update_grenades(dt):
               for i in range(grenades.size()-1,-1,-1):
-                  var g = grenades[i]
-                  g.time -= dt
+                  var g=grenades[i]
+
+                  g.time-=dt
 
                   if g.time<=0:
-                      var pos = g.body.global_position
-                      var rid = g.body.get_rid()
+                      var pos=g.body.global_position
+                      var rid=g.body.get_rid()
 
                       if g.kind==0:
-                          explosion(pos,rid)
+                          explode(pos,rid)
                       elif g.kind==1:
-                          make_smoke(pos)
+                          create_smoke(pos)
                       else:
-                          flash_effect(pos,rid)
+                          create_flash(pos,rid)
 
                       g.body.queue_free()
                       grenades.remove_at(i)
 
-          func explosion(pos,rid):
-              var effect = sphere(self,pos,1.4,
-                  Color("ff9c3b"))
+          func explode(pos,rid):
+              var effect=ball(self,pos,1.35,
+                  Color("ff9c35"))
 
               effects.append({
                   "node":effect,
-                  "time":0.14
+                  "time":0.16
               })
 
-              for b in bots:
-                  if b.hp<=0:
+              for enemy in enemies:
+                  if enemy.hp<=0:
                       continue
 
-                  var center = b.body.global_position+Vector3.UP
-                  var dist = pos.distance_to(center)
+                  var center=enemy.body.global_position+Vector3.UP
+                  var distance=pos.distance_to(center)
 
-                  if dist<6.0:
-                      var sight = trace(pos,center,[rid])
+                  if distance<6:
+                      var hit=trace(pos,center,[rid])
 
-                      if sight.is_empty() or sight.collider==b.body:
-                          damage_bot(b,int((1.0-dist/6.0)*120))
+                      if hit.is_empty() or hit.collider==enemy.body:
+                          damage_enemy(enemy,
+                              int((1.0-distance/6.0)*120))
 
-              var dist = pos.distance_to(camera.global_position)
+              var distance=pos.distance_to(cam.global_position)
 
-              if dist<5 and invincible<=0:
-                  var sight = trace(pos,camera.global_position,[rid])
+              if distance<5 and protection<=0:
+                  var hit=trace(pos,cam.global_position,[rid])
 
-                  if sight.is_empty() or sight.collider==player:
-                      hp -= int((1.0-dist/5.0)*100)
-                      damage_time = 0.25
+                  if hit.is_empty() or hit.collider==player:
+                      hp-=int((1.0-distance/5.0)*100)
+                      damage_flash=0.25
 
                       if hp<=0:
-                          deaths += 1
-                          reset_player()
+                          deaths+=1
+                          respawn_player()
 
-          func make_smoke(pos):
-              var cloud = Node3D.new()
+          func create_smoke(pos):
+              var cloud=Node3D.new()
               add_child(cloud)
-              cloud.global_position = pos+Vector3.UP*1.15
 
-              for i in range(19):
-                  var offset = Vector3(
+              cloud.global_position=pos+Vector3.UP*1.15
+
+              var count=20 if quality>0 else 12
+
+              for i in range(count):
+                  var offset=Vector3(
                       randf_range(-1.75,1.75),
                       randf_range(-0.65,1.2),
                       randf_range(-1.75,1.75))
 
-                  var shade = randf_range(0.43,0.62)
+                  var shade=randf_range(0.45,0.62)
 
-                  var puff = sphere(cloud,offset,
+                  var puff=ball(cloud,offset,
                       randf_range(1.15,1.65),
                       Color(shade,shade+0.015,shade+0.025))
 
-                  puff.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+                  puff.cast_shadow=GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 
-              cloud.scale = Vector3.ONE*0.1
+              cloud.scale=Vector3.ONE*0.1
 
-              smoke_clouds.append({
+              clouds.append({
                   "node":cloud,
                   "time":16.0
               })
 
           func update_clouds(dt):
-              for i in range(smoke_clouds.size()-1,-1,-1):
-                  var cloud = smoke_clouds[i]
-                  cloud.time -= dt
+              for i in range(clouds.size()-1,-1,-1):
+                  var cloud=clouds[i]
 
-                  var growth = clampf(
+                  cloud.time-=dt
+
+                  var growth=clampf(
                       (16.0-cloud.time)*1.6,0.04,1.0)
 
-                  var fade = clampf(cloud.time/2.0,0.05,1.0)
+                  var fade=clampf(
+                      cloud.time/2.0,0.05,1.0)
 
-                  cloud.node.scale = Vector3.ONE*growth*fade
+                  cloud.node.scale=Vector3.ONE*growth*fade
                   cloud.node.rotate_y(dt*0.045)
 
                   if cloud.time<=0:
                       cloud.node.queue_free()
-                      smoke_clouds.remove_at(i)
+                      clouds.remove_at(i)
 
-          func flash_effect(pos,rid):
-              var to_flash = pos-camera.global_position
-              var distance = to_flash.length()
+          func create_flash(pos,rid):
+              for enemy in enemies:
+                  if enemy.hp<=0:
+                      continue
 
-              if distance>18.0:
+                  var eye=enemy.body.global_position+Vector3.UP*1.5
+
+                  if eye.distance_to(pos)<14:
+                      var hit=trace(eye,pos,
+                          [enemy.body.get_rid(),rid])
+
+                      if hit.is_empty():
+                          enemy.blind=3.2
+
+              var delta=pos-cam.global_position
+              var distance=delta.length()
+
+              if distance>18:
                   return
 
-              var result = trace(
-                  camera.global_position,pos,
+              var hit=trace(
+                  cam.global_position,pos,
                   [player.get_rid(),rid])
 
-              if not result.is_empty():
+              if not hit.is_empty():
                   return
 
-              var facing = (
-                  -camera.global_transform.basis.z
-              ).dot(to_flash.normalized())
+              var facing=(-cam.global_transform.basis.z).dot(
+                  delta.normalized())
 
-              var strength = clampf((facing+1.0)*0.5,0.12,1.0)
+              var strength=clampf(
+                  (facing+1.0)*0.5,0.12,1.0)
 
-              flash_time = 2.6*strength*(1.0-distance/20.0)
+              flash=2.6*strength*(1.0-distance/20.0)
 
           func update_effects(dt):
               for i in range(effects.size()-1,-1,-1):
-                  effects[i].time -= dt
+                  effects[i].time-=dt
 
                   if effects[i].time<=0:
                       effects[i].node.queue_free()
                       effects.remove_at(i)
 
-          func circle_button(pos,radius,title):
+          func control_button(pos,radius,value):
               hud.draw_circle(pos,radius,
-                  Color(0.05,0.09,0.14,0.56))
+                  Color(0.04,0.08,0.12,0.56))
 
               hud.draw_arc(pos,radius,0,TAU,
-                  44,Color(1,1,1,0.46),2.0,true)
+                  48,Color(1,1,1,0.47),2.0,true)
 
               hud.draw_string(
                   ThemeDB.fallback_font,
                   pos+Vector2(-radius,6),
-                  title,
+                  value,
                   HORIZONTAL_ALIGNMENT_CENTER,
-                  radius*2.0,17,Color.WHITE)
+                  radius*2,16,Color.WHITE)
 
           func draw_hud():
               if not active:
                   return
 
-              var screen = get_viewport().get_visible_rect().size
-              var w = screen.x
-              var h = screen.y
-              var center = screen/2.0
-              var font = ThemeDB.fallback_font
+              var screen=get_viewport().get_visible_rect().size
+              var w=screen.x
+              var h=screen.y
+              var center=screen/2.0
+              var font=ThemeDB.fallback_font
 
-              hud.draw_rect(Rect2(
-                  w/2.0-152,14,304,64),
+              hud.draw_rect(
+                  Rect2(w/2-152,14,304,64),
                   Color(0.03,0.06,0.1,0.83))
 
               hud.draw_string(font,
-                  Vector2(w/2.0-130,57),
+                  Vector2(w/2-130,57),
                   str(kills),
                   HORIZONTAL_ALIGNMENT_CENTER,
                   58,32,Color("54caff"))
 
               hud.draw_string(font,
-                  Vector2(w/2.0-63,53),
+                  Vector2(w/2-63,53),
                   "ДО 15",
                   HORIZONTAL_ALIGNMENT_CENTER,
                   126,22,Color.WHITE)
 
               hud.draw_string(font,
-                  Vector2(w/2.0+72,57),
+                  Vector2(w/2+72,57),
                   str(deaths),
                   HORIZONTAL_ALIGNMENT_CENTER,
                   58,32,Color("ff7566"))
 
-              hud.draw_rect(Rect2(24,h-76,245,56),
+              hud.draw_rect(
+                  Rect2(24,h-76,245,56),
                   Color(0.03,0.06,0.1,0.8))
 
               hud.draw_string(font,
@@ -1357,159 +1521,234 @@ jobs:
                   HORIZONTAL_ALIGNMENT_LEFT,
                   -1,27,Color.WHITE)
 
-              hud.draw_rect(Rect2(142,h-50,
-                  maxf(hp,0)*1.05,10),
+              hud.draw_rect(
+                  Rect2(142,h-50,maxf(hp,0)*1.05,10),
                   Color("56da85"))
 
-              var cross_color = Color.WHITE
-              if hit_time>0:
-                  cross_color = Color("ff4646")
+              var cross=Color.WHITE
 
-              var gap = 6.0+move_input.length()*6.0+recoil*60
+              if hitmarker>0:
+                  cross=Color("ff4545")
 
-              for d in [Vector2.UP,Vector2.DOWN,
-                  Vector2.LEFT,Vector2.RIGHT]:
+              var gap=6+movement.length()*6+recoil*60
 
-                  hud.draw_line(center+d*gap,
-                      center+d*(gap+12),
-                      cross_color,2.3,true)
+              for direction in [
+                  Vector2.UP,Vector2.DOWN,
+                  Vector2.LEFT,Vector2.RIGHT
+              ]:
+                  hud.draw_line(
+                      center+direction*gap,
+                      center+direction*(gap+12),
+                      cross,2.3,true)
 
-              hud.draw_circle(center,1.5,cross_color)
+              hud.draw_circle(center,1.6,cross)
 
-              var joystick = Vector2(170,h-205)
+              var stick=Vector2(170,h-205)
 
-              if movement_id!=-1:
-                  joystick = move_origin
+              if move_id!=-1:
+                  stick=joystick
 
-              hud.draw_circle(joystick,90,
+              hud.draw_circle(stick,90,
                   Color(0.05,0.08,0.12,0.35))
 
-              hud.draw_arc(joystick,90,0,TAU,
+              hud.draw_arc(stick,90,0,TAU,
                   54,Color(1,1,1,0.38),2,true)
 
-              hud.draw_circle(joystick+move_input*63,
+              hud.draw_circle(stick+movement*63,
                   37,Color(1,1,1,0.52))
 
-              circle_button(Vector2(w-132,h-225),77,"ОГОНЬ")
-              circle_button(Vector2(w-128,h-408),51,"AIM")
-              circle_button(Vector2(w-274,h-90),50,"МАГ.")
-              circle_button(Vector2(w-85,h-75),50,"ПРЫЖОК")
-              circle_button(Vector2(w-408,h-85),48,"СЕСТЬ")
+              control_button(
+                  Vector2(w-132,h-225),77,"ОГОНЬ")
 
-              circle_button(Vector2(w-285,h-245),43,
+              control_button(
+                  Vector2(w-128,h-408),51,"AIM")
+
+              control_button(
+                  Vector2(w-274,h-90),50,"МАГ.")
+
+              control_button(
+                  Vector2(w-85,h-75),50,"ПРЫЖОК")
+
+              control_button(
+                  Vector2(w-408,h-85),48,"СЕСТЬ")
+
+              control_button(
+                  Vector2(w-285,h-245),43,
                   "HE "+str(grenade_count[0]))
 
-              circle_button(Vector2(w-397,h-245),43,
+              control_button(
+                  Vector2(w-397,h-245),43,
                   "ДЫМ "+str(grenade_count[1]))
 
-              circle_button(Vector2(w-509,h-245),43,
+              control_button(
+                  Vector2(w-509,h-245),43,
                   "FLASH "+str(grenade_count[2]))
 
-              circle_button(Vector2(w-56,55),36,"II")
+              control_button(
+                  Vector2(w-56,55),36,"II")
 
-              var ammo_text = str(ammo)+" / "+str(reserve)
+              var ammo_text=str(ammo)+" / "+str(reserve)
 
-              if reloading>0:
-                  ammo_text = "ПЕРЕЗАРЯДКА"
+              if reload_time>0:
+                  ammo_text="ПЕРЕЗАРЯДКА"
 
               hud.draw_string(font,
-                  Vector2(w/2.0-155,h-35),
+                  Vector2(w/2-155,h-35),
                   ammo_text,
                   HORIZONTAL_ALIGNMENT_CENTER,
                   310,26,Color.WHITE)
 
               hud.draw_string(font,
-                  Vector2(w/2.0-155,h-67),
+                  Vector2(w/2-155,h-67),
                   "STORM-47",
                   HORIZONTAL_ALIGNMENT_CENTER,
                   310,17,GOLD)
 
-              hud.draw_rect(Rect2(25,25,155,155),
+              hud.draw_rect(
+                  Rect2(25,25,155,155),
                   Color(0.03,0.08,0.12,0.72))
 
-              var radar_center = Vector2(102,102)
+              var radar=Vector2(102,102)
 
-              for b in bots:
-                  if b.hp<=0:
+              for enemy in enemies:
+                  if enemy.hp<=0:
                       continue
 
-                  var offset = b.body.position-player.position
-                  var p = Vector2(offset.x,offset.z)*2.4
+                  var offset=enemy.body.position-player.position
 
-                  if p.length()<71:
-                      hud.draw_circle(radar_center+p,4,
-                          Color("ff6c5e"))
+                  var point=Vector2(offset.x,offset.z)*2.4
 
-              hud.draw_circle(radar_center,5,
-                  Color("6afd98"))
+                  if point.length()<71:
+                      hud.draw_circle(radar+point,
+                          4,Color("ff6c5e"))
 
-              var facing = Vector2(-sin(yaw),-cos(yaw))
+              hud.draw_circle(radar,5,Color("6afd98"))
 
-              hud.draw_line(radar_center,
-                  radar_center+facing*16,
+              var facing=Vector2(-sin(yaw),-cos(yaw))
+
+              hud.draw_line(radar,radar+facing*16,
                   Color.WHITE,2.5)
 
-              if invincible>0:
+              if protection>0:
                   hud.draw_string(font,
-                      Vector2(w/2.0-120,110),
+                      Vector2(w/2-120,110),
                       "ЗАЩИТА",
                       HORIZONTAL_ALIGNMENT_CENTER,
                       240,18,Color("72ddff"))
 
-              for cloud in smoke_clouds:
-                  if camera.global_position.distance_to(
+              for cloud in clouds:
+                  if cam.global_position.distance_to(
                       cloud.node.global_position)<2.8:
-                      hud.draw_rect(Rect2(Vector2.ZERO,screen),
+
+                      hud.draw_rect(
+                          Rect2(Vector2.ZERO,screen),
                           Color(0.48,0.51,0.53,0.86))
 
-              if damage_time>0:
-                  hud.draw_rect(Rect2(Vector2.ZERO,screen),
+              if damage_flash>0:
+                  hud.draw_rect(
+                      Rect2(Vector2.ZERO,screen),
                       Color(0.8,0.06,0.02,0.18))
 
-              if flash_time>0:
-                  hud.draw_rect(Rect2(Vector2.ZERO,screen),
-                      Color(1,1,1,clampf(flash_time,0.0,0.94)))
+              if flash>0:
+                  hud.draw_rect(
+                      Rect2(Vector2.ZERO,screen),
+                      Color(1,1,1,clampf(flash,0.0,0.92)))
           EOF
 
-      - name: Check Godot scripts
+      - name: Import and check Godot project
         shell: bash
         run: |
-          set -e
-          ./godot --headless --path game --import
+          set -eo pipefail
 
-          ./godot --headless --path game \
-             --check-only --script res://main.gd
+          ./godot --headless \
+            --path game \
+            --import 2>&1 | tee import-log.txt
+
+          ./godot --headless \
+            --path game \
+            --check-only \
+            --script res://main.gd \
+            2>&1 | tee script-log.txt
 
       - name: Export Android APK
         shell: bash
         run: |
+          set -eo pipefail
+
+          export ANDROID_SDK_ROOT="$ANDROID_HOME"
+          export GODOT_ANDROID_KEYSTORE_DEBUG_PATH="$HOME/.android/frontline-debug.keystore"
+          export GODOT_ANDROID_KEYSTORE_DEBUG_USER="androiddebugkey"
+          export GODOT_ANDROID_KEYSTORE_DEBUG_PASSWORD="android"
+
+          echo "Checking Godot version"
+          ./godot --version
+
+          echo "Checking export templates"
+          ls -lah "$HOME/.local/share/godot/export_templates/${GODOT_VERSION}.stable/"
+
+          echo "Checking Android SDK"
+          ls -lah "$ANDROID_HOME/build-tools"
+          ls -lah "$ANDROID_HOME/platforms"
+
+          echo "Checking Java"
+          java -version
+
+          echo "Exporting FRONTLINE MOBILE"
+
+          ./godot --headless \
+            --verbose \
+            --path game \
+            --export-debug "Android" \
+            "$GITHUB_WORKSPACE/output/FrontlineMobile.apk" \
+            2>&1 | tee export-log.txt
+
+          test -s output/FrontlineMobile.apk
+
+          echo "APK created successfully"
+
+          ls -lh output/FrontlineMobile.apk
+
+      - name: Verify APK
+        shell: bash
+        run: |
           set -e
 
-          ./godot --headless --path game \
-            --export-debug Android "$PWD/FrontlineBlackStorm.apk"
-
-          test -s FrontlineBlackStorm.apk
-
-          ls -lh FrontlineBlackStorm.apk
-
           "$ANDROID_HOME/build-tools/35.0.0/apksigner" \
-            verify FrontlineBlackStorm.apk
+            verify --verbose \
+            output/FrontlineMobile.apk
 
-      - name: Save APK
+          sha256sum output/FrontlineMobile.apk \
+            > output/checksum.txt
+
+      - name: Download FRONTLINE APK
         uses: actions/upload-artifact@v4
         with:
-          name: FRONTLINE-BLACK-STORM-APK
-          path: FrontlineBlackStorm.apk
+          name: FRONTLINE-MOBILE-2.1-APK
+          path: output/FrontlineMobile.apk
           retention-days: 14
+          if-no-files-found: error
 
-      - name: Save Godot project
+      - name: Save source code
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: FRONTLINE-SOURCE-PROJECT
+          name: FRONTLINE-2.1-SOURCE-CODE
           path: |
-            game/project.godot
             game/main.gd
             game/main.tscn
+            game/project.godot
             game/export_presets.cfg
           retention-days: 14
+          if-no-files-found: warn
+
+      - name: Save build diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: FRONTLINE-BUILD-LOGS
+          path: |
+            export-log.txt
+            import-log.txt
+            script-log.txt
+          retention-days: 14
+          if-no-files-found: warn
