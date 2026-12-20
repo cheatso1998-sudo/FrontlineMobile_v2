@@ -1,0 +1,255 @@
+name: FRONTLINE APK - NEW BUILDER
+
+on:
+  push:
+    paths:
+      - ".github/workflows/fix-apk.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+
+    container:
+      image: barichello/godot-ci:4.4.1
+
+    env:
+      GODOT_SILENCE_ROOT_WARNING: "1"
+
+    steps:
+      - name: Download game repository
+        uses: actions/checkout@v4
+
+      - name: Prepare project
+        shell: bash
+        run: |
+          set -e
+
+          mkdir -p game
+          mkdir -p output
+
+          SOURCE=".github/workflows/frontline3d.yml"
+
+          test -s "$SOURCE"
+
+          for FILE in project.godot main.tscn main.gd; do
+            awk -v file="$FILE" '
+              index($0, "cat > game/" file " <<") {
+                inside=1
+                next
+              }
+              inside && /^          EOF[[:space:]]*$/ {
+                exit
+              }
+              inside {
+                sub(/^          /, "")
+                print
+              }
+            ' "$SOURCE" > "game/$FILE"
+
+            test -s "game/$FILE"
+
+            echo "Extracted $FILE"
+            wc -l "game/$FILE"
+          done
+
+          grep -q "extends Node3D" game/main.gd
+
+      - name: Configure Godot environment
+        shell: bash
+        run: |
+          set -e
+
+          godot --version
+
+          mkdir -p "$HOME/.local/share/godot"
+          mkdir -p "$HOME/.config/godot"
+          mkdir -p "$HOME/.android"
+
+          if [ -d /root/.local/share/godot ]; then
+            if [ "$HOME" != "/root" ]; then
+              cp -a /root/.local/share/godot/. \
+                "$HOME/.local/share/godot/"
+            fi
+          fi
+
+          if [ -d /root/.config/godot ]; then
+            if [ "$HOME" != "/root" ]; then
+              cp -a /root/.config/godot/. \
+                "$HOME/.config/godot/"
+            fi
+          fi
+
+          SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/opt/android-sdk}}"
+
+          JAVA_DIR="${JAVA_HOME:-$(dirname $(dirname $(readlink -f $(which java))))}"
+
+          echo "Android SDK: $SDK"
+          echo "Java: $JAVA_DIR"
+
+          test -d "$SDK"
+          test -x "$JAVA_DIR/bin/java"
+
+          keytool -genkeypair \
+            -keystore "$HOME/.android/frontline.keystore" \
+            -storetype JKS \
+            -storepass android \
+            -keypass android \
+            -alias androiddebugkey \
+            -keyalg RSA \
+            -keysize 2048 \
+            -validity 10000 \
+            -dname "CN=Frontline Debug,O=Frontline,C=US"
+
+          cat > "$HOME/.config/godot/editor_settings-4.4.tres" <<EOF
+          [gd_resource type="EditorSettings" format=3]
+
+          [resource]
+          export/android/android_sdk_path = "$SDK"
+          export/android/java_sdk_path = "$JAVA_DIR"
+          export/android/debug_keystore = "$HOME/.android/frontline.keystore"
+          export/android/debug_keystore_user = "androiddebugkey"
+          export/android/debug_keystore_pass = "android"
+          EOF
+
+          ls -lah "$HOME/.local/share/godot/export_templates/"
+
+      - name: Create new Android preset
+        shell: bash
+        run: |
+          set -e
+
+          TEMPLATE="$HOME/.local/share/godot/export_templates/4.4.1.stable"
+
+          test -s "$TEMPLATE/android_debug.apk"
+          test -s "$TEMPLATE/android_release.apk"
+
+          cat > game/export_presets.cfg <<EOF
+          [preset.0]
+
+          name="Android"
+          platform="Android"
+          runnable=true
+          dedicated_server=false
+          custom_features=""
+          export_filter="all_resources"
+          include_filter=""
+          exclude_filter=""
+          export_path="../output/Frontline.apk"
+          script_export_mode=2
+
+          [preset.0.options]
+
+          custom_template/debug="$TEMPLATE/android_debug.apk"
+          custom_template/release="$TEMPLATE/android_release.apk"
+          gradle_build/use_gradle_build=false
+          gradle_build/export_format=0
+          architectures/armeabi-v7a=true
+          architectures/arm64-v8a=true
+          architectures/x86=false
+          architectures/x86_64=false
+          version/code=22
+          version/name="2.2"
+          package/unique_name="game.frontline.blackstorm"
+          package/name="FRONTLINE MOBILE"
+          package/signed=true
+          screen/immersive_mode=true
+          screen/support_small=true
+          screen/support_normal=true
+          screen/support_large=true
+          screen/support_xlarge=true
+          keystore/debug="$HOME/.android/frontline.keystore"
+          keystore/debug_user="androiddebugkey"
+          keystore/debug_password="android"
+          permissions/internet=false
+          EOF
+
+          cat >> game/project.godot <<'EOF'
+
+          [rendering]
+
+          textures/vram_compression/import_etc2_astc=true
+          renderer/rendering_method="gl_compatibility"
+          renderer/rendering_method.mobile="gl_compatibility"
+          EOF
+
+      - name: Import game
+        shell: bash
+        run: |
+          set -eo pipefail
+
+          godot --headless \
+            --path game \
+            --import 2>&1 | tee import.txt
+
+      - name: Check game code
+        shell: bash
+        run: |
+          set -eo pipefail
+
+          godot --headless \
+            --path game \
+            --check-only \
+            --script res://main.gd \
+            2>&1 | tee check.txt
+
+      - name: Build FRONTLINE APK
+        shell: bash
+        run: |
+          set -eo pipefail
+
+          export GODOT_ANDROID_KEYSTORE_DEBUG_PATH="$HOME/.android/frontline.keystore"
+          export GODOT_ANDROID_KEYSTORE_DEBUG_USER="androiddebugkey"
+          export GODOT_ANDROID_KEYSTORE_DEBUG_PASSWORD="android"
+
+          godot --headless \
+            --verbose \
+            --path game \
+            --export-debug "Android" \
+            "$GITHUB_WORKSPACE/output/Frontline.apk" \
+            2>&1 | tee build.txt
+
+          test -s output/Frontline.apk
+
+          ls -lh output/Frontline.apk
+
+      - name: Verify Android APK
+        shell: bash
+        run: |
+          set -e
+
+          SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/opt/android-sdk}}"
+
+          SIGNER=$(find "$SDK/build-tools" \
+            -name apksigner | sort -V | tail -1)
+
+          test -n "$SIGNER"
+
+          "$SIGNER" verify --verbose \
+            output/Frontline.apk
+
+      - name: Download game
+        uses: actions/upload-artifact@v4
+        with:
+          name: FRONTLINE-3D-APK
+          path: output/Frontline.apk
+          retention-days: 14
+          if-no-files-found: error
+
+      - name: Save diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: FRONTLINE-DIAGNOSTICS
+          path: |
+            build.txt
+            import.txt
+            check.txt
+            game/project.godot
+            game/export_presets.cfg
+          if-no-files-found: warn
+          retention-days: 14
