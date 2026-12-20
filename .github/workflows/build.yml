@@ -1,0 +1,949 @@
+name: FRONTLINE MOBILE APK
+
+on:
+  push:
+    branches: [main, master]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+
+    steps:
+      - name: Prepare Android SDK
+        run: |
+          set -e
+          SDK="$ANDROID_HOME"
+          if [ ! -f "$SDK/platforms/android-35/android.jar" ] || \
+             [ ! -d "$SDK/build-tools/35.0.0" ]; then
+            "$SDK/cmdline-tools/latest/bin/sdkmanager" \
+              "platforms;android-35" "build-tools;35.0.0"
+          fi
+          mkdir -p src/game/frontline classes dex
+
+      - name: Create Android application
+        run: |
+          cat > AndroidManifest.xml <<'EOF'
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android"
+              package="game.frontline"
+              android:versionCode="1"
+              android:versionName="0.1">
+
+              <uses-sdk
+                  android:minSdkVersion="26"
+                  android:targetSdkVersion="34"/>
+
+              <application
+                  android:label="FRONTLINE MOBILE"
+                  android:allowBackup="false"
+                  android:hardwareAccelerated="true"
+                  android:theme="@android:style/Theme.Material.NoActionBar.Fullscreen">
+
+                  <activity
+                      android:name=".MainActivity"
+                      android:screenOrientation="sensorLandscape"
+                      android:exported="true">
+
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN"/>
+                          <category android:name="android.intent.category.LAUNCHER"/>
+                      </intent-filter>
+
+                  </activity>
+              </application>
+          </manifest>
+          EOF
+
+      - name: Create game
+        run: |
+          cat > src/game/frontline/MainActivity.java <<'EOF'
+          package game.frontline;
+
+          import android.app.Activity;
+          import android.os.Bundle;
+          import android.os.SystemClock;
+          import android.content.Context;
+          import android.graphics.*;
+          import android.view.*;
+          import java.util.Random;
+
+          public class MainActivity extends Activity {
+
+              Game game;
+
+              @Override
+              protected void onCreate(Bundle b) {
+                  super.onCreate(b);
+
+                  getWindow().addFlags(
+                      WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+
+                  game = new Game(this);
+                  setContentView(game);
+                  fullscreen();
+              }
+
+              void fullscreen() {
+                  getWindow().getDecorView().setSystemUiVisibility(
+                      View.SYSTEM_UI_FLAG_FULLSCREEN |
+                      View.SYSTEM_UI_FLAG_HIDE_NAVIGATION |
+                      View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY |
+                      View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN |
+                      View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION |
+                      View.SYSTEM_UI_FLAG_LAYOUT_STABLE);
+              }
+
+              @Override
+              public void onWindowFocusChanged(boolean f) {
+                  super.onWindowFocusChanged(f);
+                  if (f) fullscreen();
+              }
+
+              @Override
+              protected void onPause() {
+                  super.onPause();
+                  if (game != null) game.stopInput();
+              }
+
+              static class Game extends View {
+
+                  Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
+                  Random random = new Random();
+
+                  final String[] map = {
+                      "1111111111111111",
+                      "1000000000000001",
+                      "1000000000000001",
+                      "1002200000033001",
+                      "1002000110003001",
+                      "1000000000000001",
+                      "1011100000111001",
+                      "1000002200000001",
+                      "1000002200000001",
+                      "1000000000000001",
+                      "1003300000022001",
+                      "1000000110000001",
+                      "1000000000000001",
+                      "1000000000000001",
+                      "1000000000000001",
+                      "1111111111111111"
+                  };
+
+                  final int W = 960;
+                  final int H = 540;
+                  final int RAYS = 240;
+
+                  float[] depth = new float[RAYS];
+
+                  float x = 7.5f;
+                  float y = 13.5f;
+                  float angle = -1.5708f;
+
+                  float moveX, moveY;
+                  float stickX = 145;
+                  float stickY = 405;
+                  float lastLookX;
+
+                  int moveId = -1;
+                  int lookId = -1;
+                  int fireId = -1;
+
+                  int hp = 100;
+                  int ammo = 30;
+                  int reserve = 120;
+                  int kills;
+                  int deaths;
+
+                  float reload;
+                  float cooldown;
+                  float flash;
+                  float damage;
+                  float hitmark;
+                  float protection;
+                  float gameTime;
+
+                  int state = 0;
+                  long previous;
+
+                  class Enemy {
+                      float x, y;
+                      float homeX, homeY;
+                      float attack, respawn;
+                      float rotation;
+                      int health = 100;
+
+                      Enemy(float a, float b) {
+                          x = homeX = a;
+                          y = homeY = b;
+                          attack = 2;
+                          rotation = random.nextFloat() * 6;
+                      }
+                  }
+
+                  Enemy[] enemies = {
+                      new Enemy(7.5f, 9.5f),
+                      new Enemy(3.5f, 5.5f),
+                      new Enemy(12.5f, 5.5f),
+                      new Enemy(7.5f, 2.5f),
+                      new Enemy(12.5f, 13.5f)
+                  };
+
+                  Game(Context c) {
+                      super(c);
+                      setFocusable(true);
+                      p.setTypeface(Typeface.DEFAULT_BOLD);
+                  }
+
+                  void rect(Canvas c, float l, float t,
+                            float r, float b, int color) {
+                      p.setStyle(Paint.Style.FILL);
+                      p.setColor(color);
+                      c.drawRect(l,t,r,b,p);
+                  }
+
+                  void circle(Canvas c, float a, float b,
+                              float r, int color) {
+                      p.setStyle(Paint.Style.FILL);
+                      p.setColor(color);
+                      c.drawCircle(a,b,r,p);
+                  }
+
+                  void text(Canvas c, String s, float a,
+                            float b, float size, int color) {
+                      p.setStyle(Paint.Style.FILL);
+                      p.setColor(color);
+                      p.setTextSize(size);
+                      p.setTextAlign(Paint.Align.CENTER);
+                      c.drawText(s,a,b,p);
+                  }
+
+                  boolean wall(float a, float b) {
+                      if (a < 0 || b < 0 || a >= 16 || b >= 16)
+                          return true;
+                      return map[(int)b].charAt((int)a) != '0';
+                  }
+
+                  boolean free(float a, float b) {
+                      float r = 0.19f;
+                      return !wall(a-r,b-r) &&
+                             !wall(a+r,b-r) &&
+                             !wall(a-r,b+r) &&
+                             !wall(a+r,b+r);
+                  }
+
+                  float distance(float a, float b) {
+                      return (float)Math.sqrt(a*a+b*b);
+                  }
+
+                  float wrap(float a) {
+                      while (a > Math.PI) a -= 6.283185f;
+                      while (a < -Math.PI) a += 6.283185f;
+                      return a;
+                  }
+
+                  boolean visible(float a, float b) {
+                      float dx = a-x;
+                      float dy = b-y;
+                      float d = distance(dx,dy);
+
+                      for (float n=0.08f;n<d;n+=0.08f) {
+                          if (wall(x+dx*n/d,y+dy*n/d))
+                              return false;
+                      }
+                      return true;
+                  }
+
+                  void stopInput() {
+                      moveId = lookId = fireId = -1;
+                      moveX = moveY = 0;
+                  }
+
+                  void resetPlayer() {
+                      x = 7.5f;
+                      y = 13.5f;
+                      angle = -1.5708f;
+                      hp = 100;
+                      ammo = 30;
+                      reserve = 120;
+                      protection = 2.5f;
+                      reload = 0;
+                      cooldown = 0;
+                      damage = 0;
+                      stopInput();
+                  }
+
+                  void newGame() {
+                      kills = deaths = 0;
+                      gameTime = 0;
+                      resetPlayer();
+
+                      for (Enemy e : enemies) {
+                          e.x = e.homeX;
+                          e.y = e.homeY;
+                          e.health = 100;
+                          e.attack = 2;
+                          e.respawn = 0;
+                      }
+
+                      state = 1;
+                      previous = SystemClock.uptimeMillis();
+                  }
+
+                  void startReload() {
+                      if (reload <= 0 && ammo < 30 && reserve > 0)
+                          reload = 1.65f;
+                  }
+
+                  void shoot() {
+                      if (cooldown > 0 || reload > 0) return;
+
+                      if (ammo <= 0) {
+                          startReload();
+                          return;
+                      }
+
+                      ammo--;
+                      cooldown = 0.115f;
+                      flash = 0.065f;
+
+                      Enemy target = null;
+                      float best = 100;
+
+                      for (Enemy e : enemies) {
+                          if (e.health <= 0) continue;
+
+                          float dx = e.x-x;
+                          float dy = e.y-y;
+                          float d = distance(dx,dy);
+
+                          float a = wrap(
+                              (float)Math.atan2(dy,dx)-angle);
+
+                          float tolerance =
+                              (float)Math.atan2(0.32f,d)+0.025f;
+
+                          if (Math.abs(a) < tolerance &&
+                              d < best && visible(e.x,e.y)) {
+                              best = d;
+                              target = e;
+                          }
+                      }
+
+                      if (target != null) {
+                          target.health -= 36;
+                          hitmark = 0.16f;
+
+                          if (target.health <= 0) {
+                              kills++;
+                              target.respawn = 3;
+                              reserve = Math.min(150,reserve+15);
+                          }
+                      }
+
+                      if (ammo == 0) startReload();
+                  }
+
+                  void update(float dt) {
+                      gameTime += dt;
+                      cooldown -= dt;
+                      flash -= dt;
+                      damage -= dt;
+                      hitmark -= dt;
+                      protection -= dt;
+
+                      float cos = (float)Math.cos(angle);
+                      float sin = (float)Math.sin(angle);
+
+                      float dx = (cos*moveY-sin*moveX)*3.1f*dt;
+                      float dy = (sin*moveY+cos*moveX)*3.1f*dt;
+
+                      if (free(x+dx,y)) x += dx;
+                      if (free(x,y+dy)) y += dy;
+
+                      if (reload > 0) {
+                          reload -= dt;
+                          if (reload <= 0) {
+                              int count = Math.min(30-ammo,reserve);
+                              ammo += count;
+                              reserve -= count;
+                          }
+                      }
+
+                      if (fireId != -1) shoot();
+
+                      if (kills >= 10) {
+                          state = 2;
+                          stopInput();
+                          return;
+                      }
+
+                      for (Enemy e : enemies) {
+                          if (e.health <= 0) {
+                              e.respawn -= dt;
+                              if (e.respawn <= 0) {
+                                  e.health = 100;
+                                  e.x = e.homeX;
+                                  e.y = e.homeY;
+                                  e.attack = 1.8f;
+                              }
+                              continue;
+                          }
+
+                          float ex = x-e.x;
+                          float ey = y-e.y;
+                          float d = distance(ex,ey);
+
+                          e.attack -= dt;
+
+                          boolean canSee =
+                              d < 12 && visible(e.x,e.y);
+
+                          float vx,vy;
+
+                          if (canSee && d > 2.5f) {
+                              vx = ex/d*0.8f;
+                              vy = ey/d*0.8f;
+                          } else {
+                              e.rotation += dt*0.8f;
+                              vx = (float)Math.cos(e.rotation)*0.45f;
+                              vy = (float)Math.sin(e.rotation)*0.45f;
+                          }
+
+                          if (d > 0.8f) {
+                              if (free(e.x+vx*dt,e.y))
+                                  e.x += vx*dt;
+                              if (free(e.x,e.y+vy*dt))
+                                  e.y += vy*dt;
+                          }
+
+                          if (canSee && e.attack <= 0) {
+                              e.attack = 1.4f+random.nextFloat();
+
+                              if (protection <= 0 &&
+                                  random.nextFloat() < 0.55f) {
+                                  hp -= 8+random.nextInt(8);
+                                  damage = 0.22f;
+
+                                  if (hp <= 0) {
+                                      deaths++;
+                                      resetPlayer();
+                                      if (deaths >= 10) state = 3;
+                                      return;
+                                  }
+                              }
+                          }
+                      }
+                  }
+
+                  void world(Canvas c) {
+                      rect(c,0,0,W,270,0xff83bde4);
+                      rect(c,0,270,W,H,0xff927d61);
+
+                      circle(c,740,92,42,0xffffe6a1);
+
+                      for (int i=0;i<12;i++) {
+                          int v = 104+i*5;
+                          rect(c,0,270+i*23,W,293+i*23,
+                              Color.rgb(v,v-14,v-30));
+                      }
+
+                      float cos = (float)Math.cos(angle);
+                      float sin = (float)Math.sin(angle);
+
+                      for (int i=0;i<RAYS;i++) {
+                          float u = (2f*i/RAYS-1f)*0.8f;
+                          float rx = cos-sin*u;
+                          float ry = sin+cos*u;
+
+                          int mx = (int)x;
+                          int my = (int)y;
+
+                          float ddx = Math.abs(1f/rx);
+                          float ddy = Math.abs(1f/ry);
+
+                          int sx = rx<0 ? -1:1;
+                          int sy = ry<0 ? -1:1;
+
+                          float tx = (rx<0 ? x-mx:mx+1-x)*ddx;
+                          float ty = (ry<0 ? y-my:my+1-y)*ddy;
+
+                          float d = 20;
+                          int side = 0;
+                          char tile = '1';
+
+                          for (int j=0;j<40;j++) {
+                              if (tx<ty) {
+                                  d = tx;
+                                  tx += ddx;
+                                  mx += sx;
+                                  side = 0;
+                              } else {
+                                  d = ty;
+                                  ty += ddy;
+                                  my += sy;
+                                  side = 1;
+                              }
+
+                              if (mx<0 || my<0 || mx>=16 || my>=16)
+                                  break;
+
+                              tile = map[my].charAt(mx);
+                              if (tile != '0') break;
+                          }
+
+                          d = Math.max(0.03f,d);
+                          depth[i] = d;
+
+                          float size = 600/d;
+                          float top = 270-size/2;
+                          float bottom = 270+size/2;
+
+                          float shade = Math.max(0.34f,
+                              1f-d*0.052f);
+
+                          if (side==1) shade *= 0.77f;
+
+                          int r=203,g=180,b=139;
+
+                          if (tile=='2') {
+                              r=48;g=106;b=142;
+                          }
+
+                          if (tile=='3') {
+                              r=153;g=79;b=42;
+                          }
+
+                          float pos = side==0 ? y+ry*d:x+rx*d;
+                          pos -= (float)Math.floor(pos);
+
+                          if (pos<0.035f) shade*=0.62f;
+
+                          int color=Color.rgb(
+                              (int)(r*shade),
+                              (int)(g*shade),
+                              (int)(b*shade));
+
+                          float left=i*4;
+
+                          rect(c,left,top,left+4.2f,bottom,color);
+
+                          rect(c,left,top,left+4.2f,
+                              top+size*0.055f,0x33000000);
+
+                          rect(c,left,bottom-size*0.08f,
+                              left+4.2f,bottom,0x44000000);
+
+                          if (tile=='2' || tile=='3') {
+                              rect(c,left,top+size*0.48f,
+                                  left+4.2f,top+size*0.51f,
+                                  0x44000000);
+                          }
+                      }
+                  }
+
+                  void drawEnemies(Canvas c) {
+                      boolean[] drawn = new boolean[enemies.length];
+
+                      for (int k=0;k<enemies.length;k++) {
+                          int index=-1;
+                          float far=-1;
+
+                          for (int i=0;i<enemies.length;i++) {
+                              Enemy e=enemies[i];
+                              if (drawn[i] || e.health<=0) continue;
+                              float d=distance(e.x-x,e.y-y);
+                              if (d>far) {
+                                  far=d;
+                                  index=i;
+                              }
+                          }
+
+                          if (index<0) break;
+                          drawn[index]=true;
+
+                          Enemy e=enemies[index];
+
+                          float a=wrap((float)Math.atan2(
+                              e.y-y,e.x-x)-angle);
+
+                          if (Math.abs(a)>0.95f) continue;
+
+                          float d=far*(float)Math.cos(a);
+                          if (d<0.12f) continue;
+
+                          float center=480+
+                              (float)Math.tan(a)*600;
+
+                          float h=500/d;
+
+                          int ray=Math.max(0,Math.min(
+                              RAYS-1,(int)(center/4)));
+
+                          if (depth[ray]+0.05f<d) continue;
+
+                          float top=270-h*0.45f;
+                          float foot=top+h;
+                          float w=h*0.22f;
+
+                          rect(c,center-w,top+h*0.53f,
+                              center-w*0.12f,foot,0xff262932);
+
+                          rect(c,center+w*0.12f,top+h*0.53f,
+                              center+w,foot,0xff262932);
+
+                          rect(c,center-w*1.15f,top+h*0.23f,
+                              center+w*1.15f,top+h*0.64f,
+                              0xffa5312c);
+
+                          rect(c,center-w*0.86f,top+h*0.29f,
+                              center+w*0.86f,top+h*0.57f,
+                              0xff373b40);
+
+                          circle(c,center,top+h*0.13f,
+                              h*0.125f,0xffc19371);
+
+                          rect(c,center-w*0.68f,top,
+                              center+w*0.68f,top+h*0.105f,
+                              0xff3c4146);
+
+                          rect(c,center-w*0.6f,top+h*0.1f,
+                              center+w*0.6f,top+h*0.16f,
+                              0xff161a1e);
+
+                          rect(c,center-w*1.15f,top+h*0.36f,
+                              center+w*1.5f,top+h*0.44f,
+                              0xff17191e);
+
+                          rect(c,center-w,top-14,
+                              center+w,top-8,0xff331111);
+
+                          rect(c,center-w,top-14,
+                              center-w+2*w*e.health/100f,
+                              top-8,0xfffb4545);
+                      }
+                  }
+
+                  void weapon(Canvas c) {
+                      c.save();
+
+                      float bob=(float)Math.sin(gameTime*9)*
+                          distance(moveX,moveY)*5;
+
+                      c.translate(0,bob+
+                          (reload>0?75:0)-
+                          (flash>0?12:0));
+
+                      Path gun=new Path();
+                      gun.moveTo(500,350);
+                      gun.lineTo(550,350);
+                      gun.lineTo(720,540);
+                      gun.lineTo(510,540);
+                      gun.close();
+
+                      p.setColor(0xff242a30);
+                      c.drawPath(gun,p);
+
+                      rect(c,505,305,535,395,0xff171b20);
+                      rect(c,510,309,530,360,0xff464d54);
+                      rect(c,493,350,552,432,0xff343b44);
+                      rect(c,504,358,542,416,0xff15191e);
+                      rect(c,505,333,512,353,0xff15191e);
+                      rect(c,532,333,539,353,0xff15191e);
+
+                      rect(c,550,435,641,481,0xff784329);
+                      rect(c,567,481,669,540,0xff19232b);
+
+                      if (flash>0) {
+                          circle(c,520,296,33,0x88ff8700);
+                          circle(c,520,296,18,0xffffd044);
+                          circle(c,520,296,9,0xffffffff);
+                      }
+
+                      c.restore();
+                  }
+
+                  void control(Canvas c,float a,float b,
+                               float radius,String label) {
+                      circle(c,a,b,radius,0x880b1720);
+                      circle(c,a,b,radius-4,0x664d6676);
+                      text(c,label,a,b+6,16,Color.WHITE);
+                  }
+
+                  void hud(Canvas c) {
+                      rect(c,365,8,595,62,0xbb101a23);
+
+                      text(c,""+kills,405,45,29,0xff4ec7ff);
+                      text(c,"ДО 10",480,42,18,Color.WHITE);
+                      text(c,""+deaths,555,45,29,0xffff5757);
+
+                      rect(c,20,475,230,527,0xaa101820);
+                      text(c,"HP "+hp,125,510,25,Color.WHITE);
+
+                      rect(c,30,516,30+hp*1.9f,521,0xff45e67a);
+
+                      rect(c,369,473,590,530,0xbb101820);
+
+                      text(c,reload>0?"ПЕРЕЗАРЯДКА":
+                          ammo+" / "+reserve,
+                          480,508,23,Color.WHITE);
+
+                      int cross=hitmark>0?0xffff3333:Color.WHITE;
+
+                      rect(c,466,269,476,272,cross);
+                      rect(c,484,269,494,272,cross);
+                      rect(c,479,256,482,266,cross);
+                      rect(c,479,275,482,285,cross);
+
+                      float jx=moveId==-1?145:stickX;
+                      float jy=moveId==-1?375:stickY;
+
+                      circle(c,jx,jy,76,0x55202a32);
+                      circle(c,jx+moveX*51,jy-moveY*51,
+                          33,0x99ffffff);
+
+                      control(c,837,355,67,"ОГОНЬ");
+                      control(c,721,461,48,"МАГ.");
+
+                      if (protection>0)
+                          text(c,"ЗАЩИТА",480,88,
+                              16,0xff63e8ff);
+
+                      if (damage>0) {
+                          rect(c,0,0,960,540,0x44ff0000);
+                      }
+
+                      for (int i=0;i<16;i++) {
+                          for (int j=0;j<16;j++) {
+                              int color=map[i].charAt(j)=='0'?
+                                  0x99343b43:0xccb2b7bb;
+
+                              rect(c,15+j*7,15+i*7,
+                                  22+j*7,22+i*7,color);
+                          }
+                      }
+
+                      circle(c,15+x*7,15+y*7,4,0xff45ff85);
+                  }
+
+                  void menu(Canvas c) {
+                      rect(c,0,0,960,540,0xff101923);
+                      rect(c,0,0,14,540,0xffffa124);
+                      rect(c,0,440,960,540,0xff0b1219);
+
+                      text(c,"FRONTLINE",480,158,
+                          76,Color.WHITE);
+
+                      text(c,"M O B I L E",480,207,
+                          33,0xffffaa33);
+
+                      text(c,"ТАКТИЧЕСКИЙ ШУТЕР",
+                          480,256,19,0xffa9bdcc);
+
+                      rect(c,305,295,655,385,0xffe68b19);
+
+                      text(c,"ИГРАТЬ",480,352,
+                          35,Color.WHITE);
+
+                      text(c,"ТРЕНИРОВКА С БОТАМИ",
+                          480,423,18,0xffc4d0dc);
+
+                      text(c,"ALPHA 0.1  |  OFFLINE",
+                          480,500,19,0xff8194a4);
+                  }
+
+                  @Override
+                  protected void onDraw(Canvas c) {
+                      super.onDraw(c);
+
+                      long now=SystemClock.uptimeMillis();
+
+                      float dt=Math.min(0.05f,
+                          Math.max(0,(now-previous)/1000f));
+
+                      previous=now;
+
+                      c.save();
+                      c.scale(getWidth()/960f,getHeight()/540f);
+
+                      if (state==0) {
+                          menu(c);
+                      } else {
+                          if (state==1) update(dt);
+
+                          world(c);
+                          drawEnemies(c);
+                          weapon(c);
+                          hud(c);
+
+                          if (state==2 || state==3) {
+                              rect(c,0,0,960,540,0xdd101923);
+
+                              text(c,state==2?
+                                  "ПОБЕДА":"ПОРАЖЕНИЕ",
+                                  480,160,55,
+                                  state==2?0xff50e997:0xffff5b53);
+
+                              text(c,kills+" : "+deaths,
+                                  480,240,46,Color.WHITE);
+
+                              rect(c,300,300,660,390,0xffe68b19);
+
+                              text(c,"ЕЩЁ РАЗ",480,356,
+                                  31,Color.WHITE);
+                          }
+                      }
+
+                      c.restore();
+
+                      if (state==1) postInvalidateOnAnimation();
+                  }
+
+                  @Override
+                  public boolean onTouchEvent(MotionEvent ev) {
+                      int action=ev.getActionMasked();
+                      int index=ev.getActionIndex();
+
+                      float px=ev.getX(index)*960/getWidth();
+                      float py=ev.getY(index)*540/getHeight();
+
+                      int id=ev.getPointerId(index);
+
+                      if (state!=1) {
+                          if (action==MotionEvent.ACTION_DOWN &&
+                              px>300 && px<660 &&
+                              py>290 && py<395) {
+                              newGame();
+                              invalidate();
+                          }
+                          return true;
+                      }
+
+                      if (action==MotionEvent.ACTION_DOWN ||
+                          action==MotionEvent.ACTION_POINTER_DOWN) {
+
+                          if (distance(px-837,py-355)<78) {
+                              fireId=id;
+                              lastLookX=px;
+                              shoot();
+                          } else if (
+                              distance(px-721,py-461)<58) {
+                              startReload();
+                          } else if (px<410 && moveId==-1) {
+                              moveId=id;
+                              stickX=px;
+                              stickY=py;
+                              moveX=moveY=0;
+                          } else if (lookId==-1) {
+                              lookId=id;
+                              lastLookX=px;
+                          }
+                      }
+
+                      if (action==MotionEvent.ACTION_MOVE) {
+                          for (int i=0;i<ev.getPointerCount();i++) {
+                              int finger=ev.getPointerId(i);
+
+                              float a=ev.getX(i)*960/getWidth();
+                              float b=ev.getY(i)*540/getHeight();
+
+                              if (finger==moveId) {
+                                  moveX=(a-stickX)/65;
+                                  moveY=(stickY-b)/65;
+
+                                  float length=distance(moveX,moveY);
+
+                                  if (length>1) {
+                                      moveX/=length;
+                                      moveY/=length;
+                                  }
+                              }
+
+                              if (finger==lookId ||
+                                  (finger==fireId && lookId==-1)) {
+                                  angle=wrap(angle+
+                                      (a-lastLookX)*0.006f);
+                                  lastLookX=a;
+                              }
+                          }
+                      }
+
+                      if (action==MotionEvent.ACTION_UP ||
+                          action==MotionEvent.ACTION_POINTER_UP) {
+                          if (id==moveId) {
+                              moveId=-1;
+                              moveX=moveY=0;
+                          }
+
+                          if (id==lookId) lookId=-1;
+                          if (id==fireId) fireId=-1;
+                      }
+
+                      if (action==MotionEvent.ACTION_CANCEL)
+                          stopInput();
+
+                      invalidate();
+                      return true;
+                  }
+              }
+          }
+          EOF
+
+      - name: Compile APK
+        run: |
+          set -e
+
+          TOOLS="$ANDROID_HOME/build-tools/35.0.0"
+          ANDROID_JAR="$ANDROID_HOME/platforms/android-35/android.jar"
+
+          javac -encoding UTF-8 \
+            -source 8 -target 8 \
+            -bootclasspath "$ANDROID_JAR" \
+            -d classes src/game/frontline/MainActivity.java
+
+          jar cf game.jar -C classes .
+
+          "$TOOLS/d8" \
+            --lib "$ANDROID_JAR" \
+            --min-api 26 \
+            --output dex game.jar
+
+          "$TOOLS/aapt" package -f \
+            -M AndroidManifest.xml \
+            -I "$ANDROID_JAR" \
+            -F unsigned.apk
+
+          zip -j unsigned.apk dex/classes.dex
+
+          "$TOOLS/zipalign" -f 4 unsigned.apk aligned.apk
+
+          keytool -genkeypair \
+            -keystore test-key.jks \
+            -storetype JKS \
+            -storepass android \
+            -keypass android \
+            -alias frontline \
+            -keyalg RSA \
+            -keysize 2048 \
+            -validity 10000 \
+            -dname "CN=Frontline Test"
+
+          "$TOOLS/apksigner" sign \
+            --ks test-key.jks \
+            --ks-key-alias frontline \
+            --ks-pass pass:android \
+            --key-pass pass:android \
+            --out FrontlineMobile.apk \
+            aligned.apk
+
+          "$TOOLS/apksigner" verify FrontlineMobile.apk
+
+      - name: Download game
+        uses: actions/upload-artifact@v4
+        with:
+          name: FRONTLINE-MOBILE-APK
+          path: FrontlineMobile.apk
+          retention-days: 14
